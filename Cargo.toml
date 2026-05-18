@@ -1,0 +1,48 @@
+[package]
+name = "sensorium"
+version = "0.1.0"
+edition = "2024"
+authors = ["guan le <guanle@guan810.uno>"]
+description = "Local-first multi-source life-signal collector"
+repository = "https://github.com/InertialG/sensorium"
+license = "MIT OR Apache-2.0"
+keywords = ["screenshot", "quantified-self", "capture", "spool"]
+categories = ["command-line-utilities"]
+
+[[bin]]
+name = "sensoriumd"
+path = "src/bin/sensoriumd.rs"
+
+[features]
+default = ["source-screenshot", "sink-fs"]
+source-screenshot = ["dep:xcap", "dep:image", "dep:webp"]
+sink-fs = []
+sink-s3 = ["dep:rust-s3"]
+sink-backend = ["dep:reqwest"]
+
+[dependencies]
+anyhow = "1.0"
+async-trait = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+hex = "0.4"
+hostname = "0.4"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+thiserror = "2.0"
+tokio = { version = "1.48", features = ["full"] }
+tokio-util = "0.7"
+toml = "0.9"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1.18", features = ["serde", "v4", "v7"] }
+
+xcap = { version = "0.8", optional = true }
+image = { version = "0.25", optional = true }
+webp = { version = "0.3", optional = true }
+rust-s3 = { version = "0.37", default-features = false, features = ["tokio-rustls-tls"], optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
+
+[dev-dependencies]
+tempfile = "3.14"

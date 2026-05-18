@@ -1,0 +1,47 @@
+[envelope]
+host = "auto"
+session_id = "auto"
+
+[spool]
+db_path = "~/.local/share/sensorium/spool.sqlite"
+blob_root = "~/.local/share/sensorium/blobs"
+max_size_mb = 2048
+purge_after_delivered_hours = 24
+
+[uploader]
+batch = 32
+flush_ms = 500
+max_retries = 10
+base_backoff_ms = 1000
+max_backoff_ms = 300000
+
+[sources.screenshot]
+enabled = true
+interval_secs = 2
+# timeout_secs = 3600
+force_interval_secs = 60
+dhash_threshold = 10
+webp_quality = 75
+
+[sinks.fs]
+enabled = true
+path = "~/.local/share/sensorium/fs-sink"
+id = "fs"
+
+[sinks.s3]
+enabled = false
+endpoint = ""
+bucket = ""
+access_key = ""
+secret_key = ""
+region = "auto"
+blob_prefix = "blobs/"
+envelope_prefix = "envelopes/"
+mode = "blob_only"   # blob_only | full
+
+[sinks.backend]
+enabled = false
+url = "http://localhost:8080/ingest"
+# auth_bearer = "..."
+timeout_secs = 30
+inline_blobs = false
