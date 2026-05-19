@@ -20,12 +20,30 @@ jobs:
       - name: checkout
         uses: actions/checkout@v4
 
+      - name: use domestic apt mirror
+        run: |
+          sudo sed -i \
+            -e 's|http://archive.ubuntu.com/ubuntu|http://mirrors.aliyun.com/ubuntu|g' \
+            -e 's|http://security.ubuntu.com/ubuntu|http://mirrors.aliyun.com/ubuntu|g' \
+            -e 's|http://azure.archive.ubuntu.com/ubuntu|http://mirrors.aliyun.com/ubuntu|g' \
+            /etc/apt/sources.list
+
+      - name: cache apt packages
+        uses: actions/cache@v4
+        with:
+          path: /var/cache/apt/archives
+          key: apt-linux-x86_64-v1
+
       - name: install system deps
         # xcap on Linux pulls wayland + xcb headers, plus pipewire/libspa
         # (probed via pkg-config by `pipewire-sys` / `libspa-sys`). `libspa-sys`
         # also uses bindgen, which needs clang. The `webp` crate builds
         # libwebp from source so it doesn't add a system dep.
+        # Keep downloaded .debs around so the cache step above can persist them.
         run: |
+          sudo rm -f /etc/apt/apt.conf.d/docker-clean
+          echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' \
+            | sudo tee /etc/apt/apt.conf.d/keep-cache
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config \
@@ -90,8 +108,25 @@ jobs:
       - name: checkout
         uses: actions/checkout@v4
 
+      - name: use domestic apt mirror
+        run: |
+          sudo sed -i \
+            -e 's|http://archive.ubuntu.com/ubuntu|http://mirrors.aliyun.com/ubuntu|g' \
+            -e 's|http://security.ubuntu.com/ubuntu|http://mirrors.aliyun.com/ubuntu|g' \
+            -e 's|http://azure.archive.ubuntu.com/ubuntu|http://mirrors.aliyun.com/ubuntu|g' \
+            /etc/apt/sources.list
+
+      - name: cache apt packages
+        uses: actions/cache@v4
+        with:
+          path: /var/cache/apt/archives
+          key: apt-windows-x86_64-v1
+
       - name: install mingw-w64 toolchain
         run: |
+          sudo rm -f /etc/apt/apt.conf.d/docker-clean
+          echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' \
+            | sudo tee /etc/apt/apt.conf.d/keep-cache
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             gcc-mingw-w64-x86-64 \
