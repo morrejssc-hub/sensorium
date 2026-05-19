@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>sensorium · viewer</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #161a22;
+    --panel-2: #1c212c;
+    --border: #232938;
+    --fg: #e6e9ef;
+    --muted: #8a93a6;
+    --accent: #4f8cff;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-size: 14px;
+    min-height: 100vh;
+  }
+  header {
+    position: sticky; top: 0; z-index: 10;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    padding: 10px 18px;
+    display: flex; gap: 12px; align-items: center;
+  }
+  header h1 {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    color: var(--fg);
+  }
+  header .stat {
+    color: var(--muted);
+    font-size: 12px;
+  }
+  header .grow { flex: 1; }
+  header button, header select {
+    background: var(--bg);
+    color: var(--fg);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 5px 10px;
+    font: inherit;
+  }
+  header button { cursor: pointer; }
+  header button:hover, header select:hover { border-color: var(--accent); }
+  header label.stat { display: inline-flex; align-items: center; gap: 6px; }
+  main { padding: 16px 18px 60px; }
+  .bucket { margin-bottom: 22px; }
+  .bucket h2 {
+    font-size: 11px;
+    color: var(--muted);
+    font-weight: 500;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    margin: 0 0 8px;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+    gap: 8px;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    overflow: hidden;
+    cursor: pointer;
+    transition: border-color 0.1s, transform 0.1s;
+  }
+  .card:hover { border-color: var(--accent); }
+  .card img {
+    display: block;
+    width: 100%;
+    height: 120px;
+    object-fit: cover;
+    background: #0a0c10;
+  }
+  .card .meta {
+    padding: 6px 8px;
+    font-size: 11px;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .card .meta .time { color: var(--fg); }
+  .empty, .err {
+    text-align: center;
+    color: var(--muted);
+    padding: 60px 20px;
+  }
+  .err { color: #ff7676; }
+  .modal {
+    position: fixed; inset: 0;
+    background: rgba(0,0,0,0.88);
+    display: none;
+    align-items: center; justify-content: center;
+    padding: 20px;
+    z-index: 100;
+  }
+  .modal.open { display: flex; }
+  .modal .frame {
+    display: flex; flex-direction: column;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+    max-width: 96vw;
+    max-height: 96vh;
+  }
+  .modal img {
+    max-width: 96vw;
+    max-height: 80vh;
+    object-fit: contain;
+    background: #000;
+    display: block;
+  }
+  .modal .info {
+    padding: 10px 14px;
+    font-size: 12px;
+    color: var(--muted);
+    border-top: 1px solid var(--border);
+    display: grid;
+    gap: 4px;
+    background: var(--panel-2);
+  }
+  .modal .info code, .modal .info b { color: var(--fg); font-weight: 500; }
+</style>
+</head>
+<body>
+<header>
+  <h1>SENSORIUM · VIEWER</h1>
+  <span class="stat" id="stat">…</span>
+  <span class="grow"></span>
+  <label class="stat">limit
+    <select id="limit">
+      <option>100</option>
+      <option selected>500</option>
+      <option>2000</option>
+    </select>
+  </label>
+  <button id="reload">reload</button>
+</header>
+<main id="main">
+  <div class="empty">loading…</div>
+</main>
+<div class="modal" id="modal" role="dialog">
+  <div class="frame">
+    <img id="modal-img" alt="">
+    <div class="info" id="modal-info"></div>
+  </div>
+</div>
+<script>
+  const main = document.getElementById('main');
+  const stat = document.getElementById('stat');
+  const limitSel = document.getElementById('limit');
+  const modal = document.getElementById('modal');
+  const modalImg = document.getElementById('modal-img');
+  const modalInfo = document.getElementById('modal-info');
+
+  let currentItems = [];
+
+  function pad(n) { return String(n).padStart(2, '0'); }
+  function fmtTime(s) {
+    const d = new Date(s);
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+  function bucketKey(s) {
+    const d = new Date(s);
+    return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:00`;
+  }
+  function escapeHtml(x) {
+    return String(x).replace(/[&<>"']/g, c => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[c]));
+  }
+
+  async function load() {
+    main.innerHTML = '<div class="empty">loading…</div>';
+    const limit = limitSel.value;
+    let items;
+    try {
+      const res = await fetch(`/api/envelopes?limit=${limit}`);
+      if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+      items = await res.json();
+    } catch (e) {
+      main.innerHTML = `<div class="err">error: ${escapeHtml(e.message)}</div>`;
+      return;
+    }
+    currentItems = items;
+    stat.textContent = `${items.length} envelopes`;
+    if (items.length === 0) {
+      main.innerHTML = '<div class="empty">no data yet — start <code>sensoriumd</code> and reload</div>';
+      return;
+    }
+    const buckets = new Map();
+    for (const it of items) {
+      const k = bucketKey(it.occurred_at);
+      if (!buckets.has(k)) buckets.set(k, []);
+      buckets.get(k).push(it);
+    }
+    const parts = [];
+    for (const [key, arr] of buckets) {
+      parts.push(`<section class="bucket"><h2>${escapeHtml(key)} · ${arr.length}</h2><div class="grid">`);
+      for (const env of arr) {
+        const blob = env.blobs && env.blobs[0];
+        if (!blob) continue;
+        const mon = (env.payload && env.payload.monitor && env.payload.monitor.name) || env.source;
+        parts.push(
+          `<div class="card" data-id="${escapeHtml(env.event_id)}">
+            <img loading="lazy" src="/blobs/${escapeHtml(blob.path)}" alt="">
+            <div class="meta"><span class="time">${fmtTime(env.occurred_at)}</span><span>${escapeHtml(mon)}</span></div>
+          </div>`
+        );
+      }
+      parts.push(`</div></section>`);
+    }
+    main.innerHTML = parts.join('');
+    for (const card of main.querySelectorAll('.card')) {
+      card.addEventListener('click', () => openModal(card.dataset.id));
+    }
+  }
+
+  function openModal(id) {
+    const env = currentItems.find(x => x.event_id === id);
+    if (!env) return;
+    const blob = env.blobs[0];
+    modalImg.src = `/blobs/${blob.path}`;
+    const monitor = env.payload && env.payload.monitor;
+    const monStr = monitor
+      ? `${monitor.name} (${monitor.width}×${monitor.height} @ ${monitor.x},${monitor.y})`
+      : '—';
+    modalInfo.innerHTML = `
+      <div><b>${escapeHtml(env.occurred_at)}</b> · ${escapeHtml(env.source)} · ${escapeHtml(env.kind)}</div>
+      <div>monitor: ${escapeHtml(monStr)}</div>
+      <div>blob: <code>${escapeHtml(blob.path)}</code> · ${blob.size.toLocaleString()} bytes · ${escapeHtml(blob.mime)}</div>
+      <div>event_id: <code>${escapeHtml(env.event_id)}</code></div>
+      <div>host: ${escapeHtml(env.host)} · session: <code>${escapeHtml(env.session_id)}</code></div>`;
+    modal.classList.add('open');
+  }
+
+  modal.addEventListener('click', () => modal.classList.remove('open'));
+  document.getElementById('reload').addEventListener('click', load);
+  limitSel.addEventListener('change', load);
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') modal.classList.remove('open');
+    if (e.key === 'r' && !e.metaKey && !e.ctrlKey) load();
+  });
+
+  load();
+</script>
+</body>
+</html>

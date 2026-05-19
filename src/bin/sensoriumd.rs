@@ -113,7 +113,6 @@ fn resolve_session_id(cfg: &EnvelopeConfig) -> String {
 async fn build_sinks(_cfg: &Config) -> Result<Vec<DynSink>> {
     let mut sinks: Vec<DynSink> = Vec::new();
 
-    #[cfg(feature = "sink-fs")]
     if let Some(t) = &_cfg.sinks.fs {
         if t.enabled {
             let s = sensorium::sinks::fs::FsSink::open(t.inner.clone())

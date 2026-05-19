@@ -1,3 +1,13 @@
+# NOTE: paths below use `~/.local/share/sensorium` (Linux/XDG convention).
+# `~` is expanded cross-platform via `dirs::home_dir()` (HOME on Unix,
+# USERPROFILE on Windows). The rest of the path is still Linux-flavored —
+# on Windows you probably want to override these with something under
+# %LOCALAPPDATA%, e.g.
+#   db_path   = "C:/Users/<you>/AppData/Local/sensorium/spool.sqlite"
+#   blob_root = "C:/Users/<you>/AppData/Local/sensorium/blobs"
+# TODO: replace these defaults with values derived from
+# `dirs::data_local_dir()` once the cross-platform pass lands.
+
 [envelope]
 host = "auto"
 session_id = "auto"

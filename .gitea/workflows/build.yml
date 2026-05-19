@@ -1,0 +1,138 @@
+name: build
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+# Build Linux x86_64 release binaries with the local-use feature set
+# (screenshot source + viewer + the always-on fs sink). S3 / backend sinks
+# are intentionally left out — deferred per paradigm-notes.
+#
+# Runner labels available on this Gitea instance: ubuntu-latest,
+# ubuntu-22.04, ubuntu-20.04. Pinning to ubuntu-22.04 gives a stable glibc
+# floor (2.35) while still being modern enough for current toolchains.
+
+jobs:
+  linux-x86_64:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: install system deps
+        # xcap on Linux pulls wayland + xcb headers, plus pipewire/libspa
+        # (probed via pkg-config by `pipewire-sys` / `libspa-sys`). `libspa-sys`
+        # also uses bindgen, which needs clang. The `webp` crate builds
+        # libwebp from source so it doesn't add a system dep.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            clang \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libxcb1-dev \
+            libxcb-randr0-dev \
+            libxcb-shm0-dev \
+            libxcb-xfixes0-dev \
+            libpipewire-0.3-dev \
+            libspa-0.2-dev \
+            ca-certificates
+
+      - name: install rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: cargo cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: build release
+        run: |
+          cargo build --release \
+            --no-default-features \
+            --features source-screenshot,viewer \
+            --bin sensoriumd \
+            --bin sensorium-view
+
+      - name: stage artifacts
+        run: |
+          mkdir -p dist
+          cp target/release/sensoriumd        dist/
+          cp target/release/sensorium-view    dist/
+          cp config.toml.example              dist/
+          cp DESIGN.md                        dist/
+          cp LICENSE-MIT LICENSE-APACHE       dist/
+          (cd dist && sha256sum sensoriumd sensorium-view > SHA256SUMS)
+          ls -la dist/
+
+      - name: upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sensorium-linux-x86_64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+  windows-x86_64:
+    # Cross-compiled from Ubuntu via mingw-w64 → x86_64-pc-windows-gnu.
+    # Native xcap uses Win32 APIs (via the `windows` crate), so no extra
+    # runtime libs are needed on the target machine. `webp` builds libwebp
+    # from C source via the mingw toolchain installed below; `rusqlite`
+    # bundles SQLite the same way.
+    runs-on: ubuntu-22.04
+    env:
+      TARGET: x86_64-pc-windows-gnu
+      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
+      CC_x86_64_pc_windows_gnu: x86_64-w64-mingw32-gcc
+      CXX_x86_64_pc_windows_gnu: x86_64-w64-mingw32-g++
+      AR_x86_64_pc_windows_gnu: x86_64-w64-mingw32-ar
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: install mingw-w64 toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-mingw-w64-x86-64 \
+            g++-mingw-w64-x86-64 \
+            mingw-w64-tools \
+            ca-certificates
+
+      - name: install rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - name: cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: win-gnu
+
+      - name: build release
+        run: |
+          cargo build --release \
+            --target $TARGET \
+            --no-default-features \
+            --features source-screenshot,viewer \
+            --bin sensoriumd \
+            --bin sensorium-view
+
+      - name: stage artifacts
+        run: |
+          mkdir -p dist
+          cp target/$TARGET/release/sensoriumd.exe     dist/
+          cp target/$TARGET/release/sensorium-view.exe dist/
+          cp config.toml.example                       dist/
+          cp DESIGN.md                                 dist/
+          cp LICENSE-MIT LICENSE-APACHE                dist/
+          (cd dist && sha256sum sensoriumd.exe sensorium-view.exe > SHA256SUMS)
+          ls -la dist/
+
+      - name: upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sensorium-windows-x86_64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30

@@ -13,17 +13,25 @@ categories = ["command-line-utilities"]
 name = "sensoriumd"
 path = "src/bin/sensoriumd.rs"
 
+[[bin]]
+name = "sensorium-view"
+path = "src/bin/sensorium-view.rs"
+required-features = ["viewer"]
+
 [features]
-default = ["source-screenshot", "sink-fs"]
+default = ["source-screenshot", "viewer"]
 source-screenshot = ["dep:xcap", "dep:image", "dep:webp"]
-sink-fs = []
+# `sink-fs` is always compiled — it has no extra deps and is the local-loop
+# default. Sink features only gate sinks that pull non-trivial deps.
 sink-s3 = ["dep:rust-s3"]
 sink-backend = ["dep:reqwest"]
+viewer = ["dep:axum", "dep:tower-http"]
 
 [dependencies]
 anyhow = "1.0"
 async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
+dirs = "5"
 hex = "0.4"
 hostname = "0.4"
 rusqlite = { version = "0.32", features = ["bundled"] }
@@ -43,6 +51,8 @@ image = { version = "0.25", optional = true }
 webp = { version = "0.3", optional = true }
 rust-s3 = { version = "0.37", default-features = false, features = ["tokio-rustls-tls"], optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
+axum = { version = "0.7", optional = true }
+tower-http = { version = "0.6", features = ["fs"], optional = true }
 
 [dev-dependencies]
 tempfile = "3.14"

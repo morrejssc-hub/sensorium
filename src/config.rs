@@ -110,7 +110,6 @@ fn default_true() -> bool {
 
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct Sinks {
-    #[cfg(feature = "sink-fs")]
     #[serde(default)]
     pub fs: Option<SinkToggle<crate::sinks::fs::FsSinkConfig>>,
     #[cfg(feature = "sink-s3")]
@@ -140,14 +139,36 @@ impl Config {
 }
 
 fn expand_paths(cfg: &mut Config) {
-    cfg.spool.db_path = expand_tilde(&cfg.spool.db_path);
-    cfg.spool.blob_root = expand_tilde(&cfg.spool.blob_root);
+    cfg.spool.db_path = expand_user_path(&cfg.spool.db_path);
+    cfg.spool.blob_root = expand_user_path(&cfg.spool.blob_root);
+    if let Some(toggle) = cfg.sinks.fs.as_mut() {
+        toggle.inner.path = expand_user_path(&toggle.inner.path);
+    }
 }
 
-fn expand_tilde(p: &Path) -> PathBuf {
-    if let Ok(stripped) = p.strip_prefix("~") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(stripped);
+/// Expand a user-supplied path's leading `~` / `~/` to the current user's
+/// home directory. Resolved via `dirs::home_dir()`, which reads `$HOME` on
+/// Unix and `%USERPROFILE%` on Windows.
+///
+/// TODO(cross-platform): `~` expansion is only one piece of the puzzle. The
+/// example config still hard-codes `~/.local/share/sensorium`, which is a
+/// Linux/XDG convention — on Windows this lands in `C:\Users\<x>\.local\…`,
+/// not `%LOCALAPPDATA%`. A proper pass should switch defaults to derive from
+/// `dirs::data_local_dir()` (XDG_DATA_HOME on Linux, %LOCALAPPDATA% on
+/// Windows, ~/Library/Application Support on macOS) so the example config
+/// can drop the hard-coded path. Until then, document per-OS overrides in
+/// the example.
+fn expand_user_path(p: &Path) -> PathBuf {
+    let s = match p.to_str() {
+        Some(s) => s,
+        None => return p.to_path_buf(),
+    };
+    if s == "~" {
+        return dirs::home_dir().unwrap_or_else(|| p.to_path_buf());
+    }
+    if let Some(rest) = s.strip_prefix("~/").or_else(|| s.strip_prefix("~\\")) {
+        if let Some(home) = dirs::home_dir() {
+            return home.join(rest);
         }
     }
     p.to_path_buf()
