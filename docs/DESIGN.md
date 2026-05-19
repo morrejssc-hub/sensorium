@@ -91,6 +91,8 @@ pub trait Source: Send + 'static {
 
 A Source owns its own preprocessing (capture, dhash, WebP, OCR, privacy filter — all source-internal) and writes finished Envelopes into the spool. Nothing source-specific leaks above this line.
 
+For the screenshot source specifically, the rule "monitor pixels + focused-window metadata in one envelope, no per-window pixmaps" is load-bearing and easy to drift on — see [`capture-signal.md`](capture-signal.md) for the rationale and the explicit anti-goals.
+
 ### Sink trait (horizontal extension #2)
 
 ```rust
@@ -157,7 +159,10 @@ Single crate, **Cargo features** isolate sources/sinks (lighter than a workspace
 │   │   └── backend.rs                      # cfg(feature = "sink-backend")
 │   └── bin/sensoriumd.rs
 ├── config.toml.example
-└── DESIGN.md                               # this file
+└── docs/
+    ├── DESIGN.md                           # this file
+    ├── capture-signal.md                   # screenshot source: what we capture and why
+    └── paradigm-notes.md
 ```
 
 Adding `window` source later = new file `src/sources/window.rs` + a `source-window` feature, core untouched.

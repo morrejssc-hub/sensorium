@@ -12,7 +12,7 @@ use tokio::time;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 use webp::Encoder;
-use xcap::Monitor;
+use xcap::{Monitor, Window};
 
 use crate::core::blob::BlobStore;
 use crate::core::envelope::Envelope;
@@ -68,15 +68,31 @@ struct MonitorMeta {
     height: u32,
 }
 
+/// Focused window at frame time. Metadata only — pixels live in the monitor frame.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct ActiveWindow {
+    id: u32,
+    pid: Option<u32>,
+    app_name: String,
+    title: String,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+}
+
 #[derive(Debug, Clone, Serialize)]
 struct FramePayload {
     monitor: MonitorMeta,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active_window: Option<ActiveWindow>,
 }
 
 /// State tracking for dhash skip decisions, keyed by monitor id.
 struct MonitorState {
     last_dhash: Option<u64>,
     last_time: Option<DateTime<Utc>>,
+    last_window_sig: Option<(u32, String)>,
 }
 
 impl MonitorState {
@@ -84,6 +100,7 @@ impl MonitorState {
         Self {
             last_dhash: None,
             last_time: None,
+            last_window_sig: None,
         }
     }
 }
@@ -165,13 +182,23 @@ async fn capture_tick(
     out: &SpoolWriter,
     states: Arc<Mutex<HashMap<u32, MonitorState>>>,
 ) -> Result<()> {
-    // xcap is blocking; capture in a blocking task.
+    // xcap is blocking; capture monitors + active window in one blocking call so their
+    // timestamps stay tight.
     let frames = tokio::task::spawn_blocking(move || -> Result<Vec<CapturedFrame>> {
         let monitors = Monitor::all()?;
+        let active = active_window();
         let mut frames = Vec::new();
         for m in monitors {
+            let monitor_id = m.id().ok();
             match capture_one(&m) {
-                Ok(f) => frames.push(f),
+                Ok(mut f) => {
+                    if let (Some(mid), Some((win, win_monitor_id))) = (monitor_id, active.as_ref()) {
+                        if *win_monitor_id == Some(mid) {
+                            f.active_window = Some(win.clone());
+                        }
+                    }
+                    frames.push(f);
+                }
                 Err(e) => warn!(error = %e, "screenshot source: monitor capture failed"),
             }
         }
@@ -182,7 +209,7 @@ async fn capture_tick(
 
     let webp_quality = cfg.webp_quality;
     for frame in frames {
-        if should_skip(&states, frame.monitor.id, &frame.image, cfg) {
+        if should_skip(&states, frame.monitor.id, &frame.image, frame.active_window.as_ref(), cfg) {
             debug!(monitor = frame.monitor.id, "screenshot source: skip unchanged");
             continue;
         }
@@ -201,7 +228,10 @@ async fn capture_tick(
         .map_err(|e| anyhow::anyhow!(e))??;
 
         let blob = blobs.put(webp_bytes, "image/webp").await?;
-        let payload = FramePayload { monitor: frame.monitor };
+        let payload = FramePayload {
+            monitor: frame.monitor,
+            active_window: frame.active_window,
+        };
         let built = Envelope::builder("screenshot", "screenshot.frame")
             .occurred_at(frame.captured_at)
             .payload(&payload)?
@@ -215,6 +245,7 @@ struct CapturedFrame {
     captured_at: DateTime<Utc>,
     monitor: MonitorMeta,
     image: DynamicImage,
+    active_window: Option<ActiveWindow>,
 }
 
 fn capture_one(m: &Monitor) -> Result<CapturedFrame> {
@@ -232,17 +263,43 @@ fn capture_one(m: &Monitor) -> Result<CapturedFrame> {
         captured_at: Utc::now(),
         monitor: meta,
         image: dynimg,
+        active_window: None,
     })
+}
+
+/// Returns (focused window metadata, the monitor id it sits on). `None` if no
+/// focused window is reported (common on Wayland or headless sessions).
+fn active_window() -> Option<(ActiveWindow, Option<u32>)> {
+    let windows = Window::all().ok()?;
+    for w in windows {
+        if w.is_focused().unwrap_or(false) {
+            let meta = ActiveWindow {
+                id: w.id().ok()?,
+                pid: w.pid().ok(),
+                app_name: w.app_name().unwrap_or_default(),
+                title: w.title().unwrap_or_default(),
+                x: w.x().unwrap_or(0),
+                y: w.y().unwrap_or(0),
+                width: w.width().unwrap_or(0),
+                height: w.height().unwrap_or(0),
+            };
+            let monitor_id = w.current_monitor().ok().and_then(|m| m.id().ok());
+            return Some((meta, monitor_id));
+        }
+    }
+    None
 }
 
 fn should_skip(
     states: &Mutex<HashMap<u32, MonitorState>>,
     monitor_id: u32,
     image: &DynamicImage,
+    active_window: Option<&ActiveWindow>,
     cfg: &ScreenshotConfig,
 ) -> bool {
     let now = Utc::now();
     let hash = dhash(image);
+    let window_sig = active_window.map(|w| (w.id, w.title.clone()));
     let mut guard = states.lock().unwrap();
     let state = guard.entry(monitor_id).or_insert_with(MonitorState::new);
 
@@ -251,19 +308,24 @@ fn should_skip(
         if now - last_time > force {
             state.last_dhash = Some(hash);
             state.last_time = Some(now);
+            state.last_window_sig = window_sig;
             return false;
         }
         if now - last_time < TimeDelta::try_milliseconds(100).unwrap() {
             return true;
         }
     }
+    // Pixels look the same — but if focus moved to a different window/title,
+    // the user's context changed and we want to record it.
+    let window_changed = window_sig != state.last_window_sig;
     if let Some(last_hash) = state.last_dhash {
-        if hamming_distance(hash, last_hash) < cfg.dhash_threshold {
+        if !window_changed && hamming_distance(hash, last_hash) < cfg.dhash_threshold {
             return true;
         }
     }
     state.last_dhash = Some(hash);
     state.last_time = Some(now);
+    state.last_window_sig = window_sig;
     false
 }
 

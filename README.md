@@ -5,7 +5,7 @@ screenshots) into an append-only local spool, then fans them out to one or
 more sinks (filesystem, optionally S3 or an HTTP backend). Ships with a
 minimal web viewer for the filesystem sink.
 
-See [DESIGN.md](DESIGN.md) for the architecture and the longer rationale.
+See [docs/DESIGN.md](docs/DESIGN.md) for the architecture and the longer rationale. Other notes live under [`docs/`](docs/).
 
 Binaries:
 
