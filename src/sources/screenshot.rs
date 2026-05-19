@@ -182,15 +182,14 @@ async fn capture_tick(
     out: &SpoolWriter,
     states: Arc<Mutex<HashMap<u32, MonitorState>>>,
 ) -> Result<()> {
-    // xcap is blocking; capture monitors + active window in one blocking call so their
-    // timestamps stay tight.
+    let now = Utc::now();
     let frames = tokio::task::spawn_blocking(move || -> Result<Vec<CapturedFrame>> {
         let monitors = Monitor::all()?;
         let active = active_window();
         let mut frames = Vec::new();
         for m in monitors {
             let monitor_id = m.id().ok();
-            match capture_one(&m) {
+            match capture_one(&m, now) {
                 Ok(mut f) => {
                     if let (Some(mid), Some((win, win_monitor_id))) = (monitor_id, active.as_ref()) {
                         if *win_monitor_id == Some(mid) {
@@ -248,7 +247,7 @@ struct CapturedFrame {
     active_window: Option<ActiveWindow>,
 }
 
-fn capture_one(m: &Monitor) -> Result<CapturedFrame> {
+fn capture_one(m: &Monitor, now: DateTime<Utc>) -> Result<CapturedFrame> {
     let meta = MonitorMeta {
         id: m.id()?,
         name: m.name()?,
@@ -260,7 +259,7 @@ fn capture_one(m: &Monitor) -> Result<CapturedFrame> {
     let img = m.capture_image()?;
     let dynimg = DynamicImage::ImageRgba8(img);
     Ok(CapturedFrame {
-        captured_at: Utc::now(),
+        captured_at: now,
         monitor: meta,
         image: dynimg,
         active_window: None,

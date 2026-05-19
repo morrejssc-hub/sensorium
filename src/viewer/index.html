@@ -54,45 +54,85 @@
   header button:hover, header select:hover { border-color: var(--accent); }
   header label.stat { display: inline-flex; align-items: center; gap: 6px; }
   main { padding: 16px 18px 60px; }
-  .bucket { margin-bottom: 22px; }
-  .bucket h2 {
-    font-size: 11px;
-    color: var(--muted);
-    font-weight: 500;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    margin: 0 0 8px;
-  }
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-    gap: 8px;
-  }
-  .card {
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    overflow: hidden;
-    cursor: pointer;
-    transition: border-color 0.1s, transform 0.1s;
-  }
-  .card:hover { border-color: var(--accent); }
-  .card img {
-    display: block;
-    width: 100%;
-    height: 120px;
-    object-fit: cover;
-    background: #0a0c10;
-  }
-  .card .meta {
-    padding: 6px 8px;
-    font-size: 11px;
-    color: var(--muted);
+  .timeline {
     display: flex;
-    justify-content: space-between;
-    gap: 8px;
+    flex-direction: column;
+    gap: 1px;
+    background: var(--border);
+    border: 1px solid var(--border);
   }
-  .card .meta .time { color: var(--fg); }
+  .timeline-row {
+    display: flex;
+    background: var(--bg);
+    min-height: 100px;
+  }
+  .timeline-row:hover {
+    background: var(--panel);
+  }
+  .time-cell {
+    width: 80px;
+    padding: 10px;
+    font-size: 11px;
+    color: var(--muted);
+    border-right: 1px solid var(--border);
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+  }
+  .lane-cell {
+    flex: 1;
+    padding: 8px;
+    border-right: 1px solid var(--border);
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+  .lane-cell:last-child {
+    border-right: none;
+  }
+  .lane-cell img {
+    max-width: 100%;
+    max-height: 180px;
+    object-fit: contain;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .window-info {
+    font-size: 12px;
+  }
+  .window-info .app {
+    font-weight: 600;
+    color: var(--accent);
+    margin-bottom: 4px;
+  }
+  .window-info .title {
+    color: var(--fg);
+    word-break: break-all;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .lane-header {
+    position: sticky;
+    top: 41px; /* header height + padding? no, header is sticky */
+    background: var(--panel-2);
+    display: flex;
+    z-index: 5;
+    border-bottom: 1px solid var(--border);
+  }
+  .lane-header .time-cell { background: var(--panel-2); }
+  .lane-header .lane-cell {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+    text-transform: uppercase;
+    padding: 8px 12px;
+    justify-content: flex-start;
+  }
   .empty, .err {
     text-align: center;
     color: var(--muted);
@@ -202,31 +242,69 @@
       main.innerHTML = '<div class="empty">no data yet — start <code>sensoriumd</code> and reload</div>';
       return;
     }
-    const buckets = new Map();
+    const rows = new Map();
+    const monitors = new Set();
+    
     for (const it of items) {
-      const k = bucketKey(it.occurred_at);
-      if (!buckets.has(k)) buckets.set(k, []);
-      buckets.get(k).push(it);
-    }
-    const parts = [];
-    for (const [key, arr] of buckets) {
-      parts.push(`<section class="bucket"><h2>${escapeHtml(key)} · ${arr.length}</h2><div class="grid">`);
-      for (const env of arr) {
-        const blob = env.blobs && env.blobs[0];
-        if (!blob) continue;
-        const mon = (env.payload && env.payload.monitor && env.payload.monitor.name) || env.source;
-        parts.push(
-          `<div class="card" data-id="${escapeHtml(env.event_id)}">
-            <img loading="lazy" src="/blobs/${escapeHtml(blob.path)}" alt="">
-            <div class="meta"><span class="time">${fmtTime(env.occurred_at)}</span><span>${escapeHtml(mon)}</span></div>
-          </div>`
-        );
+      const t = it.occurred_at;
+      if (!rows.has(t)) rows.set(t, { time: t, monitors: {}, window: null });
+      
+      const row = rows.get(t);
+      if (it.payload && it.payload.monitor) {
+        const monName = it.payload.monitor.name;
+        monitors.add(monName);
+        row.monitors[monName] = it;
+        if (it.payload.active_window) {
+          row.window = it.payload.active_window;
+        }
       }
-      parts.push(`</div></section>`);
     }
+
+    const sortedMonitors = Array.from(monitors).sort();
+    const sortedTimes = Array.from(rows.keys()).sort().reverse();
+
+    const parts = [];
+    
+    // Header row
+    parts.push(`<div class="lane-header">`);
+    parts.push(`<div class="time-cell">TIME</div>`);
+    for (const m of sortedMonitors) {
+      parts.push(`<div class="lane-cell">${escapeHtml(m)}</div>`);
+    }
+    parts.push(`<div class="lane-cell">ACTIVE WINDOW</div>`);
+    parts.push(`</div>`);
+
+    parts.push(`<div class="timeline">`);
+    for (const t of sortedTimes) {
+      const row = rows.get(t);
+      parts.push(`<div class="timeline-row">`);
+      parts.push(`<div class="time-cell">${fmtTime(t)}</div>`);
+      
+      for (const m of sortedMonitors) {
+        const env = row.monitors[m];
+        parts.push(`<div class="lane-cell">`);
+        if (env && env.blobs && env.blobs[0]) {
+          parts.push(`<img loading="lazy" src="/blobs/${escapeHtml(env.blobs[0].path)}" 
+            class="screenshot-thumb" data-id="${escapeHtml(env.event_id)}">`);
+        }
+        parts.push(`</div>`);
+      }
+      
+      parts.push(`<div class="lane-cell">`);
+      if (row.window) {
+        parts.push(`<div class="window-info">
+          <div class="app">${escapeHtml(row.window.app_name)}</div>
+          <div class="title" title="${escapeHtml(row.window.title)}">${escapeHtml(row.window.title)}</div>
+        </div>`);
+      }
+      parts.push(`</div>`);
+      parts.push(`</div>`);
+    }
+    parts.push(`</div>`);
+
     main.innerHTML = parts.join('');
-    for (const card of main.querySelectorAll('.card')) {
-      card.addEventListener('click', () => openModal(card.dataset.id));
+    for (const img of main.querySelectorAll('.screenshot-thumb')) {
+      img.addEventListener('click', () => openModal(img.dataset.id));
     }
   }
 
