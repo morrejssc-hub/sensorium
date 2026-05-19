@@ -1,0 +1,146 @@
+# sensorium
+
+Local-first multi-source life-signal collector. Captures signals (currently
+screenshots) into an append-only local spool, then fans them out to one or
+more sinks (filesystem, optionally S3 or an HTTP backend). Ships with a
+minimal web viewer for the filesystem sink.
+
+See [DESIGN.md](DESIGN.md) for the architecture and the longer rationale.
+
+Binaries:
+
+- `sensoriumd`     — the capture daemon
+- `sensorium-view` — local web viewer over an fs-sink directory
+
+## Build from source
+
+Prerequisites: a recent stable Rust toolchain (`rustup` recommended).
+
+```bash
+cargo build --release \
+  --no-default-features \
+  --features source-screenshot,viewer \
+  --bin sensoriumd --bin sensorium-view
+```
+
+The default feature set is the same (`source-screenshot` + `viewer`); the
+explicit flags above just make the local-use profile obvious. `sink-s3` and
+`sink-backend` are off by default and can be enabled by adding them to
+`--features`.
+
+### Linux system deps
+
+The screenshot source (`xcap`) and a couple of transitive crates need:
+
+```
+pkg-config clang
+libwayland-dev libxkbcommon-dev
+libxcb1-dev libxcb-randr0-dev libxcb-shm0-dev libxcb-xfixes0-dev
+libpipewire-0.3-dev libspa-0.2-dev
+```
+
+On Debian/Ubuntu:
+
+```bash
+sudo apt-get install -y pkg-config clang \
+  libwayland-dev libxkbcommon-dev \
+  libxcb1-dev libxcb-randr0-dev libxcb-shm0-dev libxcb-xfixes0-dev \
+  libpipewire-0.3-dev libspa-0.2-dev
+```
+
+## Windows
+
+Pre-built Windows binaries are not currently published — please build from
+source. The native screenshot path uses Win32 APIs (via the `windows` crate)
+and `rusqlite` is statically linked, so no extra runtime libraries are
+needed on the target machine.
+
+### 1. Install the toolchain
+
+Install Rust via [rustup](https://www.rust-lang.org/tools/install). The
+default MSVC toolchain works; you also need the
+**"Desktop development with C++"** workload from the Visual Studio Build
+Tools (the rustup installer will prompt for it).
+
+```powershell
+rustup default stable
+rustup target add x86_64-pc-windows-msvc   # usually already the default
+```
+
+### 2. Build
+
+From a `cmd` or PowerShell prompt in the repo root:
+
+```powershell
+cargo build --release --no-default-features ^
+  --features source-screenshot,viewer ^
+  --bin sensoriumd --bin sensorium-view
+```
+
+The two binaries will land in `target\release\`:
+
+```
+target\release\sensoriumd.exe
+target\release\sensorium-view.exe
+```
+
+### 3. Configure
+
+Copy `config.toml.example` to `config.toml` and adjust the paths. The
+example uses Linux-style locations under `~/.local/share/sensorium`; on
+Windows you probably want something under `%LOCALAPPDATA%`:
+
+```toml
+[spool]
+db_path   = "C:/Users/<you>/AppData/Local/sensorium/spool.sqlite"
+blob_root = "C:/Users/<you>/AppData/Local/sensorium/blobs"
+
+[sinks.fs]
+enabled = true
+path = "C:/Users/<you>/AppData/Local/sensorium/fs-sink"
+id = "fs"
+```
+
+Forward slashes work fine in TOML on Windows. `~` is also expanded
+(`USERPROFILE`), but a fully-qualified `%LOCALAPPDATA%` path is clearer.
+
+### 4. Run
+
+```powershell
+target\release\sensoriumd.exe config.toml
+```
+
+Stop with `Ctrl-C`. The daemon writes a SQLite spool plus blobs under the
+paths configured above, and the fs sink mirrors delivered envelopes into
+its own directory.
+
+To browse the captured frames:
+
+```powershell
+target\release\sensorium-view.exe "C:\Users\<you>\AppData\Local\sensorium\fs-sink" --port 8765
+```
+
+Then open <http://127.0.0.1:8765/> in a browser.
+
+### Windows notes
+
+- On multi-monitor setups `xcap` captures each monitor; the screenshot
+  source picks the primary by default.
+- DPI scaling is handled by the OS; captured images are pixel-accurate at
+  the monitor's native resolution.
+- Antivirus / SmartScreen may flag a freshly-built unsigned `.exe` the
+  first time it runs — that's expected for unsigned local builds.
+
+## macOS
+
+Untested but should build via `cargo build --release` with the default
+toolchain. Screen capture will prompt for the **Screen Recording**
+permission the first time `sensoriumd` runs.
+
+## Configuration reference
+
+See `config.toml.example` for the full set of options and inline comments.
+
+## License
+
+Dual-licensed under MIT or Apache-2.0 at your option.
