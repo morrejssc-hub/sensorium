@@ -1,340 +1,52 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>sensorium · viewer</title>
+<meta charset="utf-8" />
+<title>Sensorium — timeline</title>
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
 <style>
   :root {
-    --bg: #0f1115;
-    --panel: #161a22;
-    --panel-2: #1c212c;
-    --border: #232938;
-    --fg: #e6e9ef;
-    --muted: #8a93a6;
-    --accent: #4f8cff;
+    --bg:        oklch(0.165 0.008 250);
+    --bg-2:      oklch(0.205 0.010 250);
+    --surface:   oklch(0.245 0.010 250);
+    --surface-2: oklch(0.295 0.012 250);
+    --line:      oklch(0.345 0.012 250);
+    --line-soft: oklch(0.285 0.010 250);
+    --text:      oklch(0.945 0.005 250);
+    --text-2:    oklch(0.755 0.012 250);
+    --muted:     oklch(0.555 0.014 250);
+    --faint:     oklch(0.405 0.012 250);
+    --accent:    oklch(0.745 0.155 52);
+    --accent-2:  oklch(0.795 0.135 198);
+    --danger:    oklch(0.70 0.18 25);
+    --mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   }
-  * { box-sizing: border-box; }
-  html, body {
-    margin: 0;
-    background: var(--bg);
-    color: var(--fg);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-    font-size: 14px;
-    min-height: 100vh;
-  }
-  header {
-    position: sticky; top: 0; z-index: 10;
-    background: var(--panel);
-    border-bottom: 1px solid var(--border);
-    padding: 10px 18px;
-    display: flex; gap: 12px; align-items: center;
-  }
-  header h1 {
-    margin: 0;
-    font-size: 13px;
-    font-weight: 600;
-    letter-spacing: 0.08em;
-    color: var(--fg);
-  }
-  header .stat {
-    color: var(--muted);
-    font-size: 12px;
-  }
-  header .grow { flex: 1; }
-  header button, header select {
-    background: var(--bg);
-    color: var(--fg);
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    padding: 5px 10px;
-    font: inherit;
-  }
-  header button { cursor: pointer; }
-  header button:hover, header select:hover { border-color: var(--accent); }
-  header label.stat { display: inline-flex; align-items: center; gap: 6px; }
-  main { padding: 16px 18px 60px; }
-  .timeline {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-    background: var(--border);
-    border: 1px solid var(--border);
-  }
-  .timeline-row {
-    display: flex;
-    background: var(--bg);
-    min-height: 100px;
-  }
-  .timeline-row:hover {
-    background: var(--panel);
-  }
-  .time-cell {
-    width: 80px;
-    padding: 10px;
-    font-size: 11px;
-    color: var(--muted);
-    border-right: 1px solid var(--border);
-    flex-shrink: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    text-align: center;
-  }
-  .lane-cell {
-    flex: 1;
-    padding: 8px;
-    border-right: 1px solid var(--border);
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-  }
-  .lane-cell:last-child {
-    border-right: none;
-  }
-  .lane-cell img {
-    max-width: 100%;
-    max-height: 180px;
-    object-fit: contain;
-    border-radius: 4px;
-    cursor: pointer;
-  }
-  .window-info {
-    font-size: 12px;
-  }
-  .window-info .app {
-    font-weight: 600;
-    color: var(--accent);
-    margin-bottom: 4px;
-  }
-  .window-info .title {
-    color: var(--fg);
-    word-break: break-all;
-    display: -webkit-box;
-    -webkit-line-clamp: 3;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-  }
-  .lane-header {
-    position: sticky;
-    top: 41px; /* header height + padding? no, header is sticky */
-    background: var(--panel-2);
-    display: flex;
-    z-index: 5;
-    border-bottom: 1px solid var(--border);
-  }
-  .lane-header .time-cell { background: var(--panel-2); }
-  .lane-header .lane-cell {
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--muted);
-    text-transform: uppercase;
-    padding: 8px 12px;
-    justify-content: flex-start;
-  }
-  .empty, .err {
-    text-align: center;
-    color: var(--muted);
-    padding: 60px 20px;
-  }
-  .err { color: #ff7676; }
-  .modal {
-    position: fixed; inset: 0;
-    background: rgba(0,0,0,0.88);
-    display: none;
-    align-items: center; justify-content: center;
-    padding: 20px;
-    z-index: 100;
-  }
-  .modal.open { display: flex; }
-  .modal .frame {
-    display: flex; flex-direction: column;
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    overflow: hidden;
-    max-width: 96vw;
-    max-height: 96vh;
-  }
-  .modal img {
-    max-width: 96vw;
-    max-height: 80vh;
-    object-fit: contain;
-    background: #000;
-    display: block;
-  }
-  .modal .info {
-    padding: 10px 14px;
-    font-size: 12px;
-    color: var(--muted);
-    border-top: 1px solid var(--border);
-    display: grid;
-    gap: 4px;
-    background: var(--panel-2);
-  }
-  .modal .info code, .modal .info b { color: var(--fg); font-weight: 500; }
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { margin:0; padding:0; height:100%; background: var(--bg); color: var(--text); font-family: var(--sans); -webkit-font-smoothing: antialiased; overflow:hidden; }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; }
+  #root { width:100vw; height:100vh; }
+  .mono { font-family: var(--mono); font-feature-settings: "ss01","cv11"; letter-spacing: -0.01em; }
+  ::selection { background: color-mix(in oklch, var(--accent) 40%, transparent); }
+  ::-webkit-scrollbar { width:10px; height:10px; }
+  ::-webkit-scrollbar-thumb { background: var(--surface-2); border-radius:8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
 </style>
 </head>
 <body>
-<header>
-  <h1>SENSORIUM · VIEWER</h1>
-  <span class="stat" id="stat">…</span>
-  <span class="grow"></span>
-  <label class="stat">limit
-    <select id="limit">
-      <option>100</option>
-      <option selected>500</option>
-      <option>2000</option>
-    </select>
-  </label>
-  <button id="reload">reload</button>
-</header>
-<main id="main">
-  <div class="empty">loading…</div>
-</main>
-<div class="modal" id="modal" role="dialog">
-  <div class="frame">
-    <img id="modal-img" alt="">
-    <div class="info" id="modal-info"></div>
-  </div>
-</div>
-<script>
-  const main = document.getElementById('main');
-  const stat = document.getElementById('stat');
-  const limitSel = document.getElementById('limit');
-  const modal = document.getElementById('modal');
-  const modalImg = document.getElementById('modal-img');
-  const modalInfo = document.getElementById('modal-info');
+<div id="root"></div>
 
-  let currentItems = [];
+<script src="vendor/react.development.js"></script>
+<script src="vendor/react-dom.development.js"></script>
+<script src="vendor/babel.min.js"></script>
 
-  function pad(n) { return String(n).padStart(2, '0'); }
-  function fmtTime(s) {
-    const d = new Date(s);
-    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-  }
-  function bucketKey(s) {
-    const d = new Date(s);
-    return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:00`;
-  }
-  function escapeHtml(x) {
-    return String(x).replace(/[&<>"']/g, c => ({
-      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-    }[c]));
-  }
-
-  async function load() {
-    main.innerHTML = '<div class="empty">loading…</div>';
-    const limit = limitSel.value;
-    let items;
-    try {
-      const res = await fetch(`/api/envelopes?limit=${limit}`);
-      if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
-      items = await res.json();
-    } catch (e) {
-      main.innerHTML = `<div class="err">error: ${escapeHtml(e.message)}</div>`;
-      return;
-    }
-    currentItems = items;
-    stat.textContent = `${items.length} envelopes`;
-    if (items.length === 0) {
-      main.innerHTML = '<div class="empty">no data yet — start <code>sensoriumd</code> and reload</div>';
-      return;
-    }
-    const rows = new Map();
-    const monitors = new Set();
-    
-    for (const it of items) {
-      const t = it.occurred_at;
-      if (!rows.has(t)) rows.set(t, { time: t, monitors: {}, window: null });
-      
-      const row = rows.get(t);
-      if (it.payload && it.payload.monitor) {
-        const monName = it.payload.monitor.name;
-        monitors.add(monName);
-        row.monitors[monName] = it;
-        if (it.payload.active_window) {
-          row.window = it.payload.active_window;
-        }
-      }
-    }
-
-    const sortedMonitors = Array.from(monitors).sort();
-    const sortedTimes = Array.from(rows.keys()).sort().reverse();
-
-    const parts = [];
-    
-    // Header row
-    parts.push(`<div class="lane-header">`);
-    parts.push(`<div class="time-cell">TIME</div>`);
-    for (const m of sortedMonitors) {
-      parts.push(`<div class="lane-cell">${escapeHtml(m)}</div>`);
-    }
-    parts.push(`<div class="lane-cell">ACTIVE WINDOW</div>`);
-    parts.push(`</div>`);
-
-    parts.push(`<div class="timeline">`);
-    for (const t of sortedTimes) {
-      const row = rows.get(t);
-      parts.push(`<div class="timeline-row">`);
-      parts.push(`<div class="time-cell">${fmtTime(t)}</div>`);
-      
-      for (const m of sortedMonitors) {
-        const env = row.monitors[m];
-        parts.push(`<div class="lane-cell">`);
-        if (env && env.blobs && env.blobs[0]) {
-          parts.push(`<img loading="lazy" src="/blobs/${escapeHtml(env.blobs[0].path)}" 
-            class="screenshot-thumb" data-id="${escapeHtml(env.event_id)}">`);
-        }
-        parts.push(`</div>`);
-      }
-      
-      parts.push(`<div class="lane-cell">`);
-      if (row.window) {
-        parts.push(`<div class="window-info">
-          <div class="app">${escapeHtml(row.window.app_name)}</div>
-          <div class="title" title="${escapeHtml(row.window.title)}">${escapeHtml(row.window.title)}</div>
-        </div>`);
-      }
-      parts.push(`</div>`);
-      parts.push(`</div>`);
-    }
-    parts.push(`</div>`);
-
-    main.innerHTML = parts.join('');
-    for (const img of main.querySelectorAll('.screenshot-thumb')) {
-      img.addEventListener('click', () => openModal(img.dataset.id));
-    }
-  }
-
-  function openModal(id) {
-    const env = currentItems.find(x => x.event_id === id);
-    if (!env) return;
-    const blob = env.blobs[0];
-    modalImg.src = `/blobs/${blob.path}`;
-    const monitor = env.payload && env.payload.monitor;
-    const monStr = monitor
-      ? `${monitor.name} (${monitor.width}×${monitor.height} @ ${monitor.x},${monitor.y})`
-      : '—';
-    modalInfo.innerHTML = `
-      <div><b>${escapeHtml(env.occurred_at)}</b> · ${escapeHtml(env.source)} · ${escapeHtml(env.kind)}</div>
-      <div>monitor: ${escapeHtml(monStr)}</div>
-      <div>blob: <code>${escapeHtml(blob.path)}</code> · ${blob.size.toLocaleString()} bytes · ${escapeHtml(blob.mime)}</div>
-      <div>event_id: <code>${escapeHtml(env.event_id)}</code></div>
-      <div>host: ${escapeHtml(env.host)} · session: <code>${escapeHtml(env.session_id)}</code></div>`;
-    modal.classList.add('open');
-  }
-
-  modal.addEventListener('click', () => modal.classList.remove('open'));
-  document.getElementById('reload').addEventListener('click', load);
-  limitSel.addEventListener('change', load);
-  window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') modal.classList.remove('open');
-    if (e.key === 'r' && !e.metaKey && !e.ctrlKey) load();
-  });
-
-  load();
-</script>
+<script type="text/babel" src="tweaks-panel.jsx"></script>
+<script type="text/babel" src="data.jsx"></script>
+<script type="text/babel" src="thumb.jsx"></script>
+<script type="text/babel" src="timeline.jsx"></script>
+<script type="text/babel" src="app.jsx"></script>
 </body>
 </html>

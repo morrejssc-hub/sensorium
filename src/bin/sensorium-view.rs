@@ -46,6 +46,14 @@ async fn main() -> Result<()> {
     let app = Router::new()
         .route("/", get(index))
         .route("/api/envelopes", get(list_envelopes))
+        .route("/vendor/react.development.js",     get(|| async { js(include_str!("../viewer/vendor/react.development.js")) }))
+        .route("/vendor/react-dom.development.js", get(|| async { js(include_str!("../viewer/vendor/react-dom.development.js")) }))
+        .route("/vendor/babel.min.js",             get(|| async { js(include_str!("../viewer/vendor/babel.min.js")) }))
+        .route("/tweaks-panel.jsx", get(|| async { jsx(include_str!("../viewer/tweaks-panel.jsx")) }))
+        .route("/data.jsx",         get(|| async { jsx(include_str!("../viewer/data.jsx")) }))
+        .route("/thumb.jsx",        get(|| async { jsx(include_str!("../viewer/thumb.jsx")) }))
+        .route("/timeline.jsx",     get(|| async { jsx(include_str!("../viewer/timeline.jsx")) }))
+        .route("/app.jsx",          get(|| async { jsx(include_str!("../viewer/app.jsx")) }))
         .nest_service("/blobs", ServeDir::new(root.join("blobs")))
         .with_state(state);
 
@@ -87,6 +95,14 @@ fn parse_args() -> Result<(PathBuf, SocketAddr)> {
 
 async fn index() -> Html<&'static str> {
     Html(include_str!("../viewer/index.html"))
+}
+
+fn jsx(body: &'static str) -> ([(axum::http::header::HeaderName, &'static str); 1], &'static str) {
+    ([(axum::http::header::CONTENT_TYPE, "application/javascript; charset=utf-8")], body)
+}
+
+fn js(body: &'static str) -> ([(axum::http::header::HeaderName, &'static str); 1], &'static str) {
+    ([(axum::http::header::CONTENT_TYPE, "application/javascript; charset=utf-8")], body)
 }
 
 #[derive(Deserialize)]
