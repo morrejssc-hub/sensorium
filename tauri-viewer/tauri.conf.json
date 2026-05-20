@@ -21,7 +21,8 @@
     "active": true,
     "targets": ["deb", "appimage", "msi", "nsis", "dmg"],
     "icon": [
-      "icons/icon.png"
+      "icons/icon.png",
+      "icons/icon.ico"
     ],
     "category": "Utility",
     "shortDescription": "Sensorium fs-sink viewer",
