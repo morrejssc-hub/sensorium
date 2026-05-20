@@ -145,5 +145,6 @@ async fn emit(out: &SpoolWriter, current: &Option<ActiveWindow>) -> Result<()> {
             .occurred_at(now)
             .payload(&LostPayload {})?,
     };
-    out.write(built).await
+    out.write(built).await?;
+    Ok(())
 }
