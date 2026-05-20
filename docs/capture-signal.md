@@ -35,9 +35,32 @@ The current shape:
 
 - `active_window` is a separate source polling at ~500 ms.
 - It emits only when **focus identity** changes — `(id, pid, app_name, monitor_id)`. Title and geometry diffs are deliberately ignored; that noise belongs in dedicated tooling (browser extension, terminal log), not here.
+- A `min_hold_ms` dwell-time gate filters transient focus flicker, and `exclude_self` / `exclude_exes` strip events from sensoriumd's own UI (the quickcapture popup) and third-party overlays.
 - The current title and geometry are still recorded inside the envelope payload as context, just not as triggers.
+- **Each committed `active_window.changed` envelope carries a WebP of *only* the focused window's pixels** (see "Focused-window pixels on changed events" below). This is event-driven, not periodic, and is the OCR-friendly counterpart to the monitor stream.
 
 The screenshot source no longer references `active_window` state at all. Its dedup is the original `(monitor_dhash + force_interval_secs)`. Consumers that want the joined view do it by time, in the viewer / backend, where it belongs.
+
+## Focused-window pixels on changed events
+
+A focus change is sparse (a few dozen to a few hundred per day after `min_hold_ms`), high-signal (the user just deliberately switched their attention), and tightly bounded (one window, not a desktop). So `active_window.changed` envelopes attach a WebP of the focused window's pixels to give downstream OCR / VLM a clean target.
+
+This is *not* a violation of the "no per-window screenshots" anti-goal below — that rule is about **enumerating every window xcap can see** on a periodic cadence. Focused-window-on-focus-change is a different shape:
+
+- One window, not many: no occluded / background / minimized churn.
+- Event-driven, not periodic: dozens of frames/day, not thousands; no "the IDE indexer keeps repainting" pollution.
+- Cost is ~5–30 MB/day, vs. ~40 GB/day for the rejected per-window-everything design.
+- Self-exclude already filters out sensoriumd's own windows, so the focused-window image is never of our own UI.
+- It's orthogonal to the monitor stream — the monitor screenshots remain the "what was visible on screen" ground truth; the focused-window image is the "what was the user attending to" semantic layer.
+
+Configured via `[sources.active_window]`:
+
+```toml
+capture_pixels = true   # default; set false to keep envelopes metadata-only
+webp_quality   = 80.0
+```
+
+If xcap can't capture the window (Wayland session restrictions, window vanished between probe and capture), the envelope still emits — just without a `blob_refs` entry. Pixels are best-effort; the focus event itself is the load-bearing signal.
 
 ## Quickcapture: the third source
 
@@ -49,6 +72,6 @@ If we ever need richer focus history than the active-window source provides — 
 
 ## Anti-goals (call these out explicitly)
 
-- **No per-window screenshots.** Not as an option, not behind a feature flag. If a use case appears, revisit this doc first.
+- **No enumeration-based per-window screenshots.** Walking `xcap::Window::all()` on a tick and capturing each one is the rejected shape — see "Why not per-window screenshots" above. The focused-window image rides on a focus-change event for exactly one window; that's a different design and not what this rule forbids.
 - **No "capture everything, filter later."** Filtering at the sink doesn't recover bandwidth, disk, or attention budget already spent.
 - **No re-coupling focus metadata into `screenshot.frame`.** The split is the whole point — going back would reintroduce the dedup mess and the slow-cadence focus blind spot.

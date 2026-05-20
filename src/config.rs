@@ -14,6 +14,9 @@ pub struct Config {
     pub sources: Sources,
     #[serde(default)]
     pub sinks: Sinks,
+    #[cfg(feature = "process")]
+    #[serde(default)]
+    pub process: crate::process::ProcessConfig,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -150,6 +153,10 @@ fn expand_paths(cfg: &mut Config) {
     cfg.spool.blob_root = expand_user_path(&cfg.spool.blob_root);
     if let Some(toggle) = cfg.sinks.fs.as_mut() {
         toggle.inner.path = expand_user_path(&toggle.inner.path);
+    }
+    #[cfg(feature = "process")]
+    {
+        cfg.process.db_path = expand_user_path(&cfg.process.db_path);
     }
 }
 

@@ -3,7 +3,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
 use sensorium::config::{Config, EnvelopeConfig};
+use sensorium::core::envelope::Envelope;
+use sensorium::core::session::{self, SessionSentinel};
+use sensorium::core::source::{SourceIdentity, SpoolWriter};
 use sensorium::core::uploader::UploaderConfig;
 use sensorium::{BlobStore, DynSink, Spool, Uploader};
 #[cfg(any(
@@ -11,12 +15,18 @@ use sensorium::{BlobStore, DynSink, Spool, Uploader};
     feature = "source-quickcapture",
     feature = "source-active-window"
 ))]
-use sensorium::core::source::{Source, SourceIdentity, SpoolWriter};
+use sensorium::core::source::Source;
+use serde_json::json;
 use tokio::signal;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use uuid::Uuid;
+
+/// Synthetic source id for daemon-lifecycle envelopes (`meta.session.start`,
+/// `meta.session.end`). Not a `Source` trait impl — sensoriumd writes these
+/// directly from main.
+const META_SOURCE: &str = "meta";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -43,6 +53,36 @@ async fn main() -> Result<()> {
     let sink_ids: Arc<Vec<String>> = Arc::new(sinks.iter().map(|s| s.id().to_string()).collect());
     for id in sink_ids.iter() {
         info!(sink = %id, "sink enabled");
+    }
+
+    // Meta-envelope writer (session.start/end, crash backfill). Uses the same
+    // spool + sink fan-out as real sources, but with a synthetic source id.
+    let meta_writer = {
+        let start_seq = spool.max_seq(META_SOURCE).await?;
+        let identity = SourceIdentity {
+            source: META_SOURCE.to_string(),
+            host: identity_host.clone(),
+            session_id: session_id.clone(),
+        };
+        SpoolWriter::new(spool.clone(), identity, start_seq, sink_ids.clone())
+    };
+
+    // Session sentinel: previous-process crash inference.
+    let sentinel_path = session::sentinel_path(&cfg.spool.db_path);
+    let started_at: DateTime<Utc> = Utc::now();
+    if let Err(e) = handle_previous_sentinel(&sentinel_path, &meta_writer).await {
+        warn!(error = %e, "failed to process previous session sentinel");
+    }
+    if let Err(e) = write_session_start(&meta_writer, &session_id, &identity_host, started_at).await {
+        warn!(error = %e, "failed to write meta.session.start");
+    }
+    let current_sentinel = SessionSentinel {
+        session_id: session_id.clone(),
+        started_at,
+        clean_exit: false,
+    };
+    if let Err(e) = session::write_sentinel(&sentinel_path, &current_sentinel).await {
+        warn!(error = %e, "failed to write session sentinel");
     }
 
     let cancel = CancellationToken::new();
@@ -78,10 +118,41 @@ async fn main() -> Result<()> {
     // Exit on Ctrl-C / SIGTERM, or if any task cancels the global token
     // (sources do this when they hit an unrecoverable error such as a
     // persistently failing spool).
-    tokio::select! {
-        _ = shutdown_signal() => info!("shutdown signal received"),
-        _ = cancel.cancelled() => warn!("shutdown triggered by task cancellation"),
+    let reason: &'static str = tokio::select! {
+        r = shutdown_signal() => {
+            info!(reason = r, "shutdown signal received");
+            r
+        }
+        _ = cancel.cancelled() => {
+            warn!("shutdown triggered by task cancellation");
+            "task_failure"
+        }
+    };
+
+    // Write session.end while the uploader is still running so it has a chance
+    // to flush before we cancel. Any envelope still pending in the spool will
+    // be redelivered on next startup. Sentinel only flips clean if the end
+    // envelope was durably appended — otherwise we want the next start to
+    // backfill a crash_inferred for this session.
+    match write_session_end(&meta_writer, &session_id, reason, None).await {
+        Ok(_) => {
+            // Mark sentinel clean *before* draining tasks: if we get killed
+            // during the (potentially slow) drain, the next start would
+            // otherwise see clean_exit=false and emit a duplicate
+            // crash_inferred for a session that already wrote a proper end.
+            let final_sentinel = SessionSentinel {
+                clean_exit: true,
+                ..current_sentinel
+            };
+            if let Err(e) = session::write_sentinel(&sentinel_path, &final_sentinel).await {
+                warn!(error = %e, "failed to mark sentinel clean exit");
+            }
+        }
+        Err(e) => {
+            warn!(error = %e, "failed to write meta.session.end — leaving sentinel dirty so next start backfills crash_inferred");
+        }
     }
+
     cancel.cancel();
 
     for h in handles {
@@ -91,8 +162,66 @@ async fn main() -> Result<()> {
             Err(e) => warn!(error = %e, "task join error"),
         }
     }
+
     info!("sensoriumd stopped");
     Ok(())
+}
+
+async fn write_session_start(
+    writer: &SpoolWriter,
+    session_id: &str,
+    host: &str,
+    started_at: DateTime<Utc>,
+) -> Result<()> {
+    let payload = json!({
+        "reason": "cold_start",
+        "started_at": started_at,
+        "session_id": session_id,
+        "host": host,
+    });
+    let b = Envelope::builder(META_SOURCE, "meta.session.start")
+        .occurred_at(started_at)
+        .payload_value(payload);
+    writer.write(b).await?;
+    Ok(())
+}
+
+async fn write_session_end(
+    writer: &SpoolWriter,
+    session_id_for_payload: &str,
+    reason: &str,
+    previous_session_id: Option<&str>,
+) -> Result<()> {
+    let now = Utc::now();
+    let mut payload = json!({
+        "reason": reason,
+        "ended_at": now,
+        "session_id": session_id_for_payload,
+    });
+    if let Some(prev) = previous_session_id {
+        payload["previous_session_id"] = json!(prev);
+    }
+    let b = Envelope::builder(META_SOURCE, "meta.session.end")
+        .occurred_at(now)
+        .payload_value(payload);
+    writer.write(b).await?;
+    Ok(())
+}
+
+async fn handle_previous_sentinel(path: &std::path::Path, writer: &SpoolWriter) -> Result<()> {
+    let Some(prev) = session::read_sentinel(path).await? else {
+        return Ok(());
+    };
+    if prev.clean_exit {
+        return Ok(());
+    }
+    warn!(
+        previous_session = %prev.session_id,
+        "previous session did not exit cleanly — backfilling crash_inferred"
+    );
+    // Backfill is stamped as the *current* session (that's the writer's
+    // identity); the previous session id rides in payload.
+    write_session_end(writer, &prev.session_id, "crash_inferred", Some(&prev.session_id)).await
 }
 
 fn init_tracing() {
@@ -205,8 +334,10 @@ async fn build_and_run_sources(
     #[cfg(feature = "source-active-window")]
     if let Some(t) = &_cfg.sources.active_window {
         if t.enabled {
-            let source =
-                sensorium::sources::active_window::ActiveWindowSource::new(t.inner.clone());
+            let source = sensorium::sources::active_window::ActiveWindowSource::new(
+                t.inner.clone(),
+                _blobs.clone(),
+            );
             spawn_source(
                 Box::new(source),
                 &_spool,
@@ -250,9 +381,10 @@ async fn spawn_source(
     Ok(())
 }
 
-async fn shutdown_signal() {
+async fn shutdown_signal() -> &'static str {
     let ctrl_c = async {
         signal::ctrl_c().await.ok();
+        "ctrl_c"
     };
 
     #[cfg(unix)]
@@ -261,13 +393,17 @@ async fn shutdown_signal() {
         if let Ok(mut s) = signal(SignalKind::terminate()) {
             s.recv().await;
         }
+        "sigterm"
     };
 
     #[cfg(not(unix))]
-    let term = async { std::future::pending::<()>().await };
+    let term = async {
+        std::future::pending::<()>().await;
+        "sigterm" // unreachable
+    };
 
     tokio::select! {
-        _ = ctrl_c => {},
-        _ = term => {},
+        r = ctrl_c => r,
+        r = term => r,
     }
 }

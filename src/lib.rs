@@ -1,5 +1,7 @@
 pub mod config;
 pub mod core;
+#[cfg(feature = "process")]
+pub mod process;
 pub mod sinks;
 pub mod sources;
 #[cfg(feature = "viewer")]

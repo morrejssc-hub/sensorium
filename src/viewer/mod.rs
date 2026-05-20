@@ -20,9 +20,9 @@ use serde::{Deserialize, Serialize};
 use tokio::fs;
 use tokio::net::TcpListener;
 use tower_http::services::ServeDir;
-use tracing::warn;
 
 use crate::core::envelope::Envelope;
+use crate::core::fs_reader::FsReader;
 
 #[derive(Clone)]
 struct AppState {
@@ -103,32 +103,10 @@ async fn list_envelopes(
     State(state): State<Arc<AppState>>,
     Query(q): Query<ListQuery>,
 ) -> Result<Json<Vec<EnvelopeSummary>>, (StatusCode, String)> {
-    let dir = state.root.join("envelopes");
-    let mut entries = fs::read_dir(&dir).await.map_err(server_err)?;
-    let mut items: Vec<EnvelopeSummary> = Vec::new();
-    while let Some(ent) = entries.next_entry().await.map_err(server_err)? {
-        let name = ent.file_name();
-        let name = name.to_string_lossy();
-        if !name.ends_with(".json") {
-            continue;
-        }
-        let bytes = match fs::read(ent.path()).await {
-            Ok(b) => b,
-            Err(e) => {
-                warn!(error = %e, path = %ent.path().display(), "skip unreadable envelope");
-                continue;
-            }
-        };
-        let env: Envelope = match serde_json::from_slice(&bytes) {
-            Ok(v) => v,
-            Err(e) => {
-                warn!(error = %e, path = %ent.path().display(), "skip malformed envelope");
-                continue;
-            }
-        };
-        items.push(summarize(env));
-    }
-    items.sort_by(|a, b| b.occurred_at.cmp(&a.occurred_at));
+    let reader = FsReader::new(state.root.clone());
+    // Reader gives us ascending; viewer wants newest-first.
+    let envs = reader.read_since(None).await.map_err(server_err)?;
+    let mut items: Vec<EnvelopeSummary> = envs.into_iter().rev().map(summarize).collect();
     if let Some(lim) = q.limit {
         items.truncate(lim);
     }

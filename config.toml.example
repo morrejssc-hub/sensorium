@@ -39,6 +39,23 @@ webp_quality = 75
 [sources.active_window]
 enabled = true
 poll_ms = 500
+# Minimum dwell time (ms) before a new focus identity is committed. Tames
+# transient flicker when window managers re-route focus during animations.
+# Set to 0 to disable.
+min_hold_ms = 1500
+# Drop focus events whose owning process is sensoriumd itself (e.g. the
+# Tauri quickcapture popup briefly grabbing focus).
+exclude_self = true
+# Drop focus events whose owning exe path starts with any of these prefixes.
+# Useful for third-party overlays / screenshot tools that flicker focus.
+# exclude_exes = ["/usr/bin/grim", "C:/Windows/explorer.exe"]
+exclude_exes = []
+# Attach a WebP of just the focused window's pixels to each committed
+# `active_window.changed` envelope. Tightly-bounded OCR target; orthogonal
+# to the monitor stream from `[sources.screenshot]`. Set false if you only
+# want metadata events.
+capture_pixels = true
+webp_quality = 80.0
 
 # GUI-triggered single-shot capture + text notes.
 # The daemon exposes POST /capture on `bind` with a JSON body of the form
@@ -74,3 +91,12 @@ url = "http://localhost:8080/ingest"
 # auth_bearer = "..."
 timeout_secs = 30
 inline_blobs = false
+
+# 粗处理 (segmenter + edits + reports). Used by the `sensorium-segment` CLI
+# (and, later, the viewer's editing surface). Reads envelopes from the
+# `sinks.fs.path` directory above; writes a separate sqlite at `db_path`.
+[process]
+enabled = true
+db_path = "~/.local/share/sensorium/process.sqlite"
+# Idle gap (ms) that triggers a hard segment boundary. Default 5 minutes.
+idle_gap_ms = 300000

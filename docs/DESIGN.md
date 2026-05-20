@@ -292,6 +292,84 @@ Each step should compile and run.
 
 ---
 
+## 粗处理层 (Segmenter v0)
+
+`src/process/` adds an editable derived-state layer between the raw fs-sink
+and any future report/agent pipeline. Aligns with the "cheap proposer +
+expensive verifier" stance in `paradigm-notes.md`: this layer is the cheap
+proposer.
+
+```
+fs-sink envelopes  ──▶  Segmenter (rules v1)  ──▶  segment table
+                                                        │
+                              ┌─────────────────────────┴───────┐
+                              ▼                                 ▼
+                  sensorium-segment CLI               (future) viewer / agent
+                              ▲
+                              │ unified edit (split/merge/move/relabel/suspend)
+                              │ = suspend old rows + insert origin='user'
+```
+
+Boundaries:
+
+- **采集侧只产 raw 信号 + 噪声过滤**：`active_window` does dwell-time debounce
+  (`min_hold_ms`) and self-exclude (`exclude_self` / `exclude_exes`) at the
+  source — those reshape the raw stream and don't carry segmentation
+  semantics. Everything else (idle gap, session cuts, focus → segment
+  hint) lives in `src/process/rules.rs` and is `SegmentationRules`-shaped
+  so the v1 ruleset can be swapped without rewriting the segmenter.
+- **`meta.session.start/end`** envelopes ride the spool like any other,
+  written by `sensoriumd` lifecycle. Sentinel file
+  (`<spool dir>/last_session.json`) drives `crash_inferred` backfill at
+  next startup.
+- **Editable**: every edit (split / merge / move-boundary / relabel /
+  suspend) marks the old rows `status='suspended'` and inserts new rows
+  with `origin='user', replaces=[...]` inside one transaction. Reports
+  that referenced any suspended segment are flipped to `stale=1` in the
+  same transaction.
+- **Storage isolation**: `process.sqlite` is separate from `spool.sqlite`.
+  Spool is in-flight events; process is derived state. Different
+  lifecycles, different schemas; sharing one DB would just couple things
+  that have no reason to be coupled.
+
+### Schema (process.sqlite)
+
+```sql
+segment(id, start_ts, end_ts, origin, replaces_json, hint, status, created_at)
+report(id, created_at, range_start, range_end, segment_ids_json, body_md, stale)
+ingest_cursor(id, last_event_id, last_occurred_at)   -- single row, id=1
+```
+
+Open-ended segments (`end_ts IS NULL`) are allowed — represent "still in
+progress" at the time of the last segmenter run.
+
+### CLI front-end
+
+`sensorium-segment` (built with the `process` feature, on by default) is
+the first consumer of this layer:
+
+```
+sensorium-segment run                 # rebuild auto segments from fs-sink
+sensorium-segment list [--from --to] [--include-suspended]
+sensorium-segment split <id> <ts>     # ts: RFC3339 or unix sec/ms
+sensorium-segment merge <id...>
+sensorium-segment move  <a> <b> <ts>
+sensorium-segment relabel <id> <hint>
+sensorium-segment suspend <id>
+sensorium-segment report list|show <id>|stale
+```
+
+Report *generation* (the LLM / agent side) is explicitly out of scope for
+v0 — the CLI only reads the `report` table; the writers will be the
+Describer / Reporter that come next.
+
+### v0 limitations (knowingly accepted)
+
+- **Full rebuild every `run`**: cheaper than thinking about correctness
+  edge cases. Will revisit when N hurts.
+- **`exe_for_pid` on macOS returns `None`**: blocks the `exclude_exes`
+  config on macOS; Windows / Linux both work. Tracked for a follow-up.
+
 ## Explicitly out of scope (v1)
 
 - OCR (leave a `PrivacyFilter` / preprocessor hook in the screenshot source for later).
@@ -300,6 +378,9 @@ Each step should compile and run.
 - Local query API beyond the read-only fs-sink viewer.
 - The backend itself (separate repo).
 - Cross-machine blob strategies beyond S3.
+- Describer / Reporter (LLM-powered "what was I doing", agent-driven
+  reports). They consume the 粗处理 layer; lives in a future
+  `pipeline-llm` feature gate or a separate repo.
 
 ---
 
