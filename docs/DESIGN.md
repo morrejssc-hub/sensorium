@@ -1,6 +1,6 @@
 # sensorium — design notes
 
-Local-first multi-source life-signal collector. Captures screenshots today, and (via a `Source` trait) active window / browser / hotkey / manual-prompt signals later. Writes everything to a persistent local spool, then asynchronously fans out to configured sinks (backend DB, S3, …).
+Local-first multi-source life-signal collector. Today it ships three sources — per-monitor screenshots, an `active_window` focus tracker, and a `quickcapture` HTTP endpoint driven by the desktop shell's global hotkey — plus a `Source` trait for adding more (browser, mic, manual-prompt) later. Writes everything to a persistent local spool, then asynchronously fans out to configured sinks (backend DB, S3, …).
 
 中文一句话：本地多源信号采集器，事件先落本地 spool，再异步推到后端 DB / S3 等同级 sink。
 
@@ -91,7 +91,7 @@ pub trait Source: Send + 'static {
 
 A Source owns its own preprocessing (capture, dhash, WebP, OCR, privacy filter — all source-internal) and writes finished Envelopes into the spool. Nothing source-specific leaks above this line.
 
-For the screenshot source specifically, the rule "monitor pixels + focused-window metadata in one envelope, no per-window pixmaps" is load-bearing and easy to drift on — see [`capture-signal.md`](capture-signal.md) for the rationale and the explicit anti-goals.
+For the screenshot source specifically, the rule "monitor pixels only, no per-window pixmaps" is load-bearing and easy to drift on — see [`capture-signal.md`](capture-signal.md) for the rationale and the explicit anti-goals. (Focus metadata used to ride inside `screenshot.frame` envelopes; it now lives in the separate `active_window` source.)
 
 ### Sink trait (horizontal extension #2)
 
@@ -146,18 +146,26 @@ Single crate, **Cargo features** isolate sources/sinks (lighter than a workspace
 
 ```
 ~/sensorium/
-├── Cargo.toml                              # features: source-screenshot, sink-fs, sink-s3, sink-backend
+├── Cargo.toml                              # features: source-screenshot, source-active-window,
+│                                           #           source-quickcapture, viewer,
+│                                           #           sink-s3, sink-backend (sink-fs always on)
 ├── src/
 │   ├── lib.rs
 │   ├── config.rs
 │   ├── core/                               # Envelope, BlobRef, Source/Sink, Spool, BlobStore, Uploader
 │   ├── sources/
-│   │   └── screenshot.rs                   # cfg(feature = "source-screenshot")
+│   │   ├── screenshot/                     # cfg(feature = "source-screenshot")
+│   │   ├── active_window/                  # cfg(feature = "source-active-window")
+│   │   └── quickcapture.rs                 # cfg(feature = "source-quickcapture")
 │   ├── sinks/
-│   │   ├── fs.rs                           # cfg(feature = "sink-fs")
+│   │   ├── fs.rs                           # always on
 │   │   ├── s3.rs                           # cfg(feature = "sink-s3")
 │   │   └── backend.rs                      # cfg(feature = "sink-backend")
-│   └── bin/sensoriumd.rs
+│   ├── viewer/                             # axum SPA + embedded JSX (cfg(feature = "viewer"))
+│   └── bin/
+│       ├── sensoriumd.rs
+│       └── sensorium-view.rs
+├── tauri-viewer/                           # desktop shell + quickcapture popup
 ├── config.toml.example
 └── docs/
     ├── DESIGN.md                           # this file
@@ -165,7 +173,7 @@ Single crate, **Cargo features** isolate sources/sinks (lighter than a workspace
     └── paradigm-notes.md
 ```
 
-Adding `window` source later = new file `src/sources/window.rs` + a `source-window` feature, core untouched.
+Adding a new source = new module under `src/sources/` + a `source-<name>` feature, core untouched.
 
 ---
 
@@ -195,6 +203,15 @@ timeout_secs = null
 force_interval_secs = 60
 dhash_threshold = 10
 webp_quality = 75
+
+[sources.active_window]
+enabled = true
+poll_ms = 500           # emits only when focus identity changes (id/pid/app/monitor)
+
+[sources.quickcapture]
+enabled = true
+bind = "127.0.0.1:7733" # POST /capture with {shot?, note?, image?}
+webp_quality = 90
 
 [sinks.backend]
 enabled = false
@@ -277,10 +294,10 @@ Each step should compile and run.
 
 ## Explicitly out of scope (v1)
 
-- OCR (leave a `PrivacyFilter` / preprocessor hook in `sensorium-source-screenshot` for later).
+- OCR (leave a `PrivacyFilter` / preprocessor hook in the screenshot source for later).
 - STT / mic.
-- Window / browser / hotkey / prompt sources — interface supports them; impls come later as separate crates.
-- Local query API or UI.
+- Browser / prompt sources — interface supports them; impls come later. (Active-window focus and hotkey-driven quickcapture are now in-tree.)
+- Local query API beyond the read-only fs-sink viewer.
 - The backend itself (separate repo).
 - Cross-machine blob strategies beyond S3.
 

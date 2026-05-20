@@ -1,9 +1,10 @@
 # sensorium
 
-Local-first multi-source life-signal collector. Captures signals (currently
-screenshots) into an append-only local spool, then fans them out to one or
-more sinks (filesystem, optionally S3 or an HTTP backend). Ships with a
-minimal web viewer for the filesystem sink.
+Local-first multi-source life-signal collector. Captures signals
+(monitor-level screenshots, focused-window events, and hotkey-driven
+quickcaptures from the desktop shell) into an append-only local spool,
+then fans them out to one or more sinks (filesystem, optionally S3 or an
+HTTP backend). Ships with a minimal web viewer for the filesystem sink.
 
 See [docs/DESIGN.md](docs/DESIGN.md) for the architecture and the longer rationale. Other notes live under [`docs/`](docs/).
 
@@ -18,16 +19,15 @@ Binaries:
 Prerequisites: a recent stable Rust toolchain (`rustup` recommended).
 
 ```bash
-cargo build --release \
-  --no-default-features \
-  --features source-screenshot,viewer \
-  --bin sensoriumd --bin sensorium-view
+cargo build --release --bin sensoriumd --bin sensorium-view
 ```
 
-The default feature set is the same (`source-screenshot` + `viewer`); the
-explicit flags above just make the local-use profile obvious. `sink-s3` and
-`sink-backend` are off by default and can be enabled by adding them to
-`--features`.
+The default feature set is
+`source-screenshot,source-active-window,source-quickcapture,viewer`.
+`sink-s3` and `sink-backend` are off by default and can be enabled with
+`--features sink-s3,sink-backend`. To compile a slimmer build (e.g. just
+the viewer, or a single source), pass `--no-default-features` and pick
+the features you want explicitly.
 
 ### Linux system deps
 
@@ -96,6 +96,25 @@ Note: `tauri-viewer/icons/icon.png` is a 1×1 placeholder. Replace it (or
 run `cargo tauri icon path/to/source.png` to generate a full icon set)
 before shipping a real build.
 
+### Quickcapture hotkey
+
+While `sensorium-view-tauri` is running it registers a global hotkey
+(**Ctrl+Alt+Q**). The popup that opens reads the system clipboard:
+
+- Clipboard contains an image → previews it; submit forwards the bytes to
+  the daemon's quickcapture endpoint (no full-screen capture).
+- Clipboard is empty / non-image → the popup falls back to asking the
+  daemon for a fresh full-screen shot.
+- The note field (optional) rides along on whichever shot is emitted, or
+  is stored as a standalone `quickcapture.note` envelope if you uncheck
+  "include image" and only type text.
+
+Submit with `Enter`, newline with `Shift+Enter`, cancel with `Esc`. The
+popup POSTs to `<base>/capture`, where `<base>` defaults to
+`http://127.0.0.1:7733`. To point it elsewhere, set
+`SENSORIUM_QUICKCAPTURE_URL` to the **base URL only** (e.g.
+`http://192.168.1.10:7733`) — the client appends `/capture` itself.
+
 ## Windows
 
 Pre-built Windows binaries are not currently published — please build from
@@ -120,10 +139,12 @@ rustup target add x86_64-pc-windows-msvc   # usually already the default
 From a `cmd` or PowerShell prompt in the repo root:
 
 ```powershell
-cargo build --release --no-default-features ^
-  --features source-screenshot,viewer ^
-  --bin sensoriumd --bin sensorium-view
+cargo build --release --bin sensoriumd --bin sensorium-view
 ```
+
+(The default features above pull in all three sources plus the viewer.
+Use `--no-default-features --features source-screenshot,viewer` if you
+want a stripped-down build.)
 
 The two binaries will land in `target\release\`:
 

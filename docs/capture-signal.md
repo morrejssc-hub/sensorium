@@ -4,12 +4,14 @@ This note pins down a design choice that is easy to drift on: **the screenshot s
 
 ## The decision
 
-Per tick, per monitor, the source emits **one** `screenshot.frame` envelope containing:
+Per tick, per monitor, the screenshot source emits **one** `screenshot.frame` envelope containing:
 
 - the composited monitor image (WebP, content-addressed blob), and
-- metadata for the **focused window** on that monitor (`active_window`: id, pid, app name, title, geometry).
+- monitor metadata (id, name, geometry, scale factor).
 
 It does **not** capture per-window pixmaps, even though `xcap::Window::all()` makes that trivial.
+
+Focused-window metadata used to ride along inside `screenshot.frame`. As of the active-window split it lives in a separate `active_window` source — see "Why active_window is its own source" below.
 
 ## Why not per-window screenshots (the screenpipe-style approach)
 
@@ -21,28 +23,32 @@ It does **not** capture per-window pixmaps, even though `xcap::Window::all()` ma
 
 Per-window capture is the kind of choice that looks thorough but isn't — it's "capture everything xcap will give us," not a considered selection.
 
-## Why the active window goes in the same envelope
+## Why active_window is its own source
 
-- **Same physical event.** "Pixels at time T" and "what was focused at time T" are two attributes of one observation. Splitting them into two streams forces every consumer to re-join on timestamp, with the alignment slop that implies.
-- **One blocking call.** `Monitor::all()` and `Window::all()` are both x11/Wayland round-trips and live in the same `spawn_blocking`. The natural synchrony is free; throwing it away to make two sources costs latency budget and adds a second dedup state machine.
-- **Per-monitor attribution is exact.** The focused window's `current_monitor().id()` selects which frame it rides on. Multi-monitor users keep correct per-display context with no extra plumbing.
+Earlier versions stapled focused-window metadata onto every `screenshot.frame`. That had two pleasant properties (one round-trip to the compositor, no time-join in the consumer) but three unpleasant ones we hit in practice:
 
-See `src/sources/screenshot.rs` — `active_window()` and the inline attachment inside `capture_tick`.
+1. **Focus changes faster than the shot cadence.** A 2 s tick collapses a flurry of alt-tabs into a single sample; the real transition history is lost.
+2. **Dedup couples two unrelated signals.** Pixel dhash was OR'd with a `(window_id, title)` signature so that focus transitions wouldn't get skipped. That kept the frame, but also re-triggered on title-only churn (browser tabs, terminal prompts, TUI spinners) and bloated the screenshot stream with bytes that hadn't actually changed.
+3. **Some focus events have no pixels worth keeping.** Switching from "VSCode" to "Spotify" matters even if the screenshot dhash says nothing changed.
 
-## Dedup interaction
+The current shape:
 
-`should_skip` now considers `(monitor_dhash, active_window_signature)` together. Signature is `(window_id, title)`; if focus moves to a different window — or even just a new title on the same window — the frame is kept even when pixels look unchanged. Without this we'd drop a real attention transition just because the screen contents happened to match the last frame.
+- `active_window` is a separate source polling at ~500 ms.
+- It emits only when **focus identity** changes — `(id, pid, app_name, monitor_id)`. Title and geometry diffs are deliberately ignored; that noise belongs in dedicated tooling (browser extension, terminal log), not here.
+- The current title and geometry are still recorded inside the envelope payload as context, just not as triggers.
 
-`force_interval_secs` and the 100ms debounce are unchanged.
+The screenshot source no longer references `active_window` state at all. Its dedup is the original `(monitor_dhash + force_interval_secs)`. Consumers that want the joined view do it by time, in the viewer / backend, where it belongs.
 
-## When (and only when) to add a second track
+## Quickcapture: the third source
 
-If we ever need finer-grained focus history than the screenshot cadence allows, the right shape is a **separate `focus` source emitting metadata-only events** (no pixels): title / app / z-order / geometry, at whatever rate the platform's focus-change events fire. This complements the screenshot stream; it does not replace it, and it must not reintroduce per-window pixmaps.
+`quickcapture` is GUI-triggered, not periodic. The desktop shell owns a global hotkey, reads the clipboard for an image (or asks the daemon for a fresh full-screen shot), and POSTs to `/capture` with an optional note. The daemon writes one `quickcapture.shot` envelope per resulting image, plus an optional `quickcapture.note` if the user only typed text. This source exists because the periodic stream is unbiased ("what was on screen") but the user sometimes wants to flag *this moment, this thing* — a signal type the dedup heuristic would actively erase if we tried to fold it into the screenshot source.
 
-A second metadata-only track we'd also accept later: a low-rate **window-list snapshot** ("what was open at all, not just focused") for richer LLM context — again, list only, no pixels.
+## When (and only when) to add yet another track
+
+If we ever need richer focus history than the active-window source provides — z-order, the full window list, geometry over time — the right shape is **another metadata-only source** at its own cadence (no pixels). Same principle as the active-window split: each source owns one signal, dedup independently, time-join in the consumer.
 
 ## Anti-goals (call these out explicitly)
 
 - **No per-window screenshots.** Not as an option, not behind a feature flag. If a use case appears, revisit this doc first.
 - **No "capture everything, filter later."** Filtering at the sink doesn't recover bandwidth, disk, or attention budget already spent.
-- **No splitting screenshot pixels and focus metadata across separate streams** under the screenshot cadence — they belong together.
+- **No re-coupling focus metadata into `screenshot.frame`.** The split is the whole point — going back would reintroduce the dedup mess and the slow-cadence focus blind spot.
