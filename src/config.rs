@@ -94,6 +94,9 @@ pub struct Sources {
     #[cfg(feature = "source-screenshot")]
     #[serde(default)]
     pub screenshot: Option<SourceToggle<crate::sources::screenshot::ScreenshotConfig>>,
+    #[cfg(feature = "source-quickcapture")]
+    #[serde(default)]
+    pub quickcapture: Option<SourceToggle<crate::sources::quickcapture::QuickCaptureConfig>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

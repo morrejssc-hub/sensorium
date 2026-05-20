@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use sensorium::config::{Config, EnvelopeConfig};
 use sensorium::core::uploader::UploaderConfig;
 use sensorium::{BlobStore, DynSink, Spool, Uploader};
-#[cfg(feature = "source-screenshot")]
+#[cfg(any(feature = "source-screenshot", feature = "source-quickcapture"))]
 use sensorium::core::source::{Source, SourceIdentity, SpoolWriter};
 use tokio::signal;
 use tokio::task::JoinHandle;
@@ -159,20 +159,63 @@ async fn build_and_run_sources(
         if t.enabled {
             let source =
                 sensorium::sources::screenshot::ScreenshotSource::new(t.inner.clone(), _blobs.clone());
-            let id = source.id().to_string();
-            let start_seq = _spool.max_seq(&id).await?;
-            let identity = SourceIdentity {
-                source: id.clone(),
-                host: _host.to_string(),
-                session_id: _session_id.to_string(),
-            };
-            let writer = SpoolWriter::new(_spool.clone(), identity, start_seq, _sink_ids.clone());
-            info!(source = %id, start_seq, "starting source");
-            handles.push(Box::new(source).run(writer, _cancel.clone()));
+            spawn_source(
+                Box::new(source),
+                &_spool,
+                _host,
+                _session_id,
+                _sink_ids.clone(),
+                _cancel.clone(),
+                &mut handles,
+            )
+            .await?;
+        }
+    }
+
+    #[cfg(feature = "source-quickcapture")]
+    if let Some(t) = &_cfg.sources.quickcapture {
+        if t.enabled {
+            let source =
+                sensorium::sources::quickcapture::QuickCaptureSource::new(t.inner.clone(), _blobs.clone())
+                    .await
+                    .context("init quickcapture source")?;
+            spawn_source(
+                Box::new(source),
+                &_spool,
+                _host,
+                _session_id,
+                _sink_ids.clone(),
+                _cancel.clone(),
+                &mut handles,
+            )
+            .await?;
         }
     }
 
     Ok(handles)
+}
+
+#[cfg(any(feature = "source-screenshot", feature = "source-quickcapture"))]
+async fn spawn_source(
+    source: Box<dyn Source>,
+    spool: &Spool,
+    host: &str,
+    session_id: &str,
+    sink_ids: Arc<Vec<String>>,
+    cancel: CancellationToken,
+    handles: &mut Vec<JoinHandle<Result<()>>>,
+) -> Result<()> {
+    let id = source.id().to_string();
+    let start_seq = spool.max_seq(&id).await?;
+    let identity = SourceIdentity {
+        source: id.clone(),
+        host: host.to_string(),
+        session_id: session_id.to_string(),
+    };
+    let writer = SpoolWriter::new(spool.clone(), identity, start_seq, sink_ids);
+    info!(source = %id, start_seq, "starting source");
+    handles.push(source.run(writer, cancel));
+    Ok(())
 }
 
 async fn shutdown_signal() {

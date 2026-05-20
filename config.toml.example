@@ -33,6 +33,16 @@ force_interval_secs = 60
 dhash_threshold = 10
 webp_quality = 75
 
+# GUI-triggered single-shot capture + text notes.
+# The daemon exposes POST /shot and POST /note on `bind`; the desktop app
+# (which owns the global hotkey) calls these endpoints. Keep bound to
+# 127.0.0.1 — there's no auth on this endpoint yet.
+[sources.quickcapture]
+enabled = true
+bind = "127.0.0.1:7733"
+webp_quality = 90
+# channel_capacity = 32
+
 [sinks.fs]
 enabled = true
 path = "~/.local/share/sensorium/fs-sink"
