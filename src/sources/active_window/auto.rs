@@ -28,7 +28,9 @@ fn default_poll_ms() -> u64 {
 
 impl Default for ActiveWindowConfig {
     fn default() -> Self {
-        Self { poll_ms: default_poll_ms() }
+        Self {
+            poll_ms: default_poll_ms(),
+        }
     }
 }
 
