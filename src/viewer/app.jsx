@@ -1,35 +1,32 @@
-// Sensorium — main app: shell + inspector overlay + tweaks.
+// Sensorium — root app. Owns the tab shell (capture / reports / builder)
+// and the hash-based router. Each tab is a self-contained component:
+//
+//   #/capture      → CaptureView (the existing envelope timeline)
+//   #/reports      → ReportsView (list + brush range picker)
+//   #/builder      → BuilderView (segment editor; needs a range)
+//
+// The builder is intentionally not navigable on its own — it's reached from
+// reports via `onOpenBuilder({ rangeStartSec, rangeEndSec, seedNote, reportId })`.
+// We hold that ephemeral state in the App and surface a tab for it once
+// active so the user can swap back & forth without losing context.
 
 const { useState: useStateA, useEffect: useEffectA, useMemo: useMemoA, useRef: useRefA, useCallback: useCallbackA } = React;
 
+// ── tab routing ───────────────────────────────────────────────────────────
+const TABS = [
+  { id: "capture", label: "capture" },
+  { id: "reports", label: "reports" },
+];
+
+function readHashTab() {
+  const h = (window.location.hash || "").replace(/^#\/?/, "");
+  if (h.startsWith("builder")) return "builder";
+  if (h.startsWith("reports")) return "reports";
+  return "capture";
+}
+
 // ── Top bar ──────────────────────────────────────────────────────────────────
-const TopBar = ({ playhead, pps, setPps, setViewStart, viewStart, range, setPlayhead, limit, setLimit, onReload, loading, lastLoaded, error }) => {
-  const zoomIn  = () => setPps((p) => clamp(p * 1.5, MIN_PPS, MAX_PPS));
-  const zoomOut = () => setPps((p) => clamp(p / 1.5, MIN_PPS, MAX_PPS));
-  const fit = () => {
-    // fit whole range into ~95% of typical width — approximate; ResizeObserver in Timeline
-    // will redraw with this value. Use 1400 as a default reference width.
-    const w = window.innerWidth - 220;
-    const next = clamp((w * 0.95) / (range.end - range.start), MIN_PPS, MAX_PPS);
-    setPps(next);
-    setViewStart(range.start - 30);
-  };
-  const center = () => {
-    const w = window.innerWidth - 220;
-    setViewStart(playhead - (w / pps) / 2);
-  };
-
-  const btn = {
-    padding: "6px 10px",
-    background: "var(--surface)",
-    border: "1px solid var(--line)",
-    borderRadius: 6,
-    color: "var(--text-2)",
-    fontSize: 12,
-    cursor: "pointer",
-    transition: "background .12s ease, color .12s ease, border-color .12s ease",
-  };
-
+const TopBar = ({ tab, setTab, builderActive }) => {
   return (
     <div style={{
       height: 56,
@@ -40,7 +37,6 @@ const TopBar = ({ playhead, pps, setPps, setViewStart, viewStart, range, setPlay
       padding: "0 16px",
       gap: 16,
     }}>
-      {/* brand */}
       <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
         <div style={{
           width: 22, height: 22, borderRadius: 5,
@@ -53,121 +49,54 @@ const TopBar = ({ playhead, pps, setPps, setViewStart, viewStart, range, setPlay
           background: "var(--surface)",
           border: "1px solid var(--line)",
           borderRadius: 4,
-          color: "var(--muted)",
+          color: "var(--accent)",
           textTransform: "uppercase",
           letterSpacing: "0.06em",
         }}>
-          timeline
+          {tab}
         </div>
+      </div>
+
+      <div style={{ display: "flex", gap: 4, padding: 4, background: "var(--surface)", border: "1px solid var(--line)", borderRadius: 7, marginLeft: 12 }}>
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            onClick={() => setTab(t.id)}
+            style={{
+              padding: "4px 12px", fontSize: 12,
+              color: tab === t.id ? "var(--text)" : "var(--muted)",
+              background: tab === t.id ? "var(--surface-2)" : "transparent",
+              border: 0, borderRadius: 5,
+              cursor: "pointer",
+            }}
+          >
+            {t.label}
+          </button>
+        ))}
+        {builderActive && (
+          <button
+            onClick={() => setTab("builder")}
+            style={{
+              padding: "4px 12px", fontSize: 12,
+              color: tab === "builder" ? "var(--text)" : "var(--accent)",
+              background: tab === "builder" ? "var(--surface-2)" : "transparent",
+              border: 0, borderRadius: 5,
+              cursor: "pointer",
+            }}
+            title="segment editor (active session)"
+          >
+            edit segments
+          </button>
+        )}
       </div>
 
       <div style={{ flex: 1 }} />
-
-      {/* data controls */}
-      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-        <label className="mono" style={{ fontSize: 10, color: "var(--muted)", textTransform: "uppercase", letterSpacing: "0.06em" }}>
-          limit
-        </label>
-        <select
-          value={limit}
-          onChange={(e) => setLimit(parseInt(e.target.value, 10))}
-          style={{
-            ...btn,
-            background: "var(--bg)",
-            fontFamily: "var(--mono)",
-            fontSize: 11,
-          }}
-        >
-          <option value="100">100</option>
-          <option value="500">500</option>
-          <option value="2000">2000</option>
-          <option value="10000">10000</option>
-        </select>
-        <button style={btn} onClick={onReload} disabled={loading} title="Reload (r)">
-          {loading ? "loading…" : "reload"}
-        </button>
-        {error ? (
-          <span className="mono" title={error} style={{ fontSize: 10, color: "var(--danger)", maxWidth: 200, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-            {error}
-          </span>
-        ) : lastLoaded ? (
-          <span className="mono" style={{ fontSize: 10, color: "var(--faint)" }}>
-            {fmtClock(lastLoaded / 1000)}
-          </span>
-        ) : null}
-      </div>
-
-      <div style={{ width: 1, height: 28, background: "var(--line)" }} />
-
-      {/* playhead readout */}
-      <div className="mono" style={{
-        display: "flex", flexDirection: "column", alignItems: "flex-end",
-        lineHeight: 1.15,
-      }}>
-        <div style={{ fontSize: 11, color: "var(--muted)" }}>{fmtDate(playhead)}</div>
-        <div style={{ fontSize: 14, color: "var(--text)" }}>{fmtClock(playhead)}</div>
-      </div>
-
-      <div style={{ width: 1, height: 28, background: "var(--line)" }} />
-
-      {/* zoom controls */}
-      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-        <button style={btn} onClick={zoomOut} title="Zoom out (or scroll)">−</button>
-        <div className="mono" style={{
-          minWidth: 76, textAlign: "center",
-          fontSize: 11, color: "var(--text-2)",
-          padding: "6px 8px",
-          background: "var(--bg)",
-          border: "1px solid var(--line)",
-          borderRadius: 6,
-        }}>
-          {pps.toFixed(2)} px/s
-        </div>
-        <button style={btn} onClick={zoomIn} title="Zoom in">+</button>
-        <button style={btn} onClick={fit} title="Fit range">fit</button>
-        <button style={btn} onClick={center} title="Center on playhead">center</button>
-      </div>
     </div>
   );
 };
 
-// ── Hint strip ───────────────────────────────────────────────────────────────
-const HintStrip = () => (
-  <div style={{
-    height: 28,
-    borderTop: "1px solid var(--line)",
-    background: "var(--bg-2)",
-    display: "flex",
-    alignItems: "center",
-    padding: "0 16px",
-    gap: 18,
-    fontSize: 11,
-    color: "var(--muted)",
-  }}>
-    <Hint k="drag"        v="pan timeline" />
-    <Hint k="scroll"      v="zoom (cursor-anchored)" />
-    <Hint k="⇧ + scroll"  v="pan horizontally" />
-    <Hint k="click ruler" v="set playhead" />
-    <Hint k="hover stack" v="fan to inspect overlaps" />
-    <Hint k="click thumb" v="open inspector" />
-    <div style={{ flex: 1 }} />
-    <div className="mono" style={{ color: "var(--faint)" }}>session · 2026-05-18 · 30:00</div>
-  </div>
-);
-const Hint = ({ k, v }) => (
-  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-    <span className="mono" style={{
-      padding: "1px 6px", borderRadius: 3,
-      background: "var(--surface)", border: "1px solid var(--line)",
-      color: "var(--text-2)", fontSize: 10,
-    }}>{k}</span>
-    <span>{v}</span>
-  </div>
-);
-
-// ── Inspector overlay ────────────────────────────────────────────────────────
+// ── Inspector overlay (for capture view — preserves the original behavior) ─
 const Inspector = ({ shot, cluster, onClose, onPick }) => {
-  // ESC closes
   useEffectA(() => {
     const f = (e) => { if (e.key === "Escape") onClose(); };
     window.addEventListener("keydown", f);
@@ -185,9 +114,7 @@ const Inspector = ({ shot, cluster, onClose, onPick }) => {
         background: "color-mix(in oklab, var(--bg) 80%, black)",
         backdropFilter: "blur(4px)",
         zIndex: 100,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
+        display: "flex", alignItems: "center", justifyContent: "center",
         padding: "60px 80px",
       }}
     >
@@ -200,11 +127,9 @@ const Inspector = ({ shot, cluster, onClose, onPick }) => {
           borderRadius: 12,
           boxShadow: "0 40px 80px -20px rgba(0,0,0,0.7)",
           overflow: "hidden",
-          display: "flex",
-          flexDirection: "column",
+          display: "flex", flexDirection: "column",
         }}
       >
-        {/* header */}
         <div style={{
           padding: "14px 18px",
           borderBottom: "1px solid var(--line)",
@@ -240,22 +165,15 @@ const Inspector = ({ shot, cluster, onClose, onPick }) => {
           </button>
         </div>
 
-        {/* big preview */}
-        <div style={{
-          padding: 24, background: "var(--bg)",
-          display: "flex", justifyContent: "center",
-        }}>
+        <div style={{ padding: 24, background: "var(--bg)", display: "flex", justifyContent: "center" }}>
           {shot.imgSrc ? (
             <img
               src={shot.imgSrc}
               alt={shot.title}
               style={{
-                maxWidth: "100%",
-                maxHeight: "70vh",
-                objectFit: "contain",
-                background: "#000",
-                borderRadius: 6,
-                boxShadow: "0 12px 32px -8px rgba(0,0,0,0.7)",
+                maxWidth: "100%", maxHeight: "70vh",
+                objectFit: "contain", background: "#000",
+                borderRadius: 6, boxShadow: "0 12px 32px -8px rgba(0,0,0,0.7)",
               }}
             />
           ) : (
@@ -263,10 +181,8 @@ const Inspector = ({ shot, cluster, onClose, onPick }) => {
           )}
         </div>
 
-        {/* meta + siblings */}
         <div style={{
-          padding: "14px 18px",
-          borderTop: "1px solid var(--line)",
+          padding: "14px 18px", borderTop: "1px solid var(--line)",
           background: "var(--bg-2)",
           display: "flex", gap: 24, alignItems: "center", flexWrap: "wrap",
         }}>
@@ -277,18 +193,10 @@ const Inspector = ({ shot, cluster, onClose, onPick }) => {
           {shot.meta?.host && <Meta label="host" value={shot.meta.host} mono />}
           {shot.meta?.kind && <Meta label="kind" value={shot.meta.kind} mono />}
           {shot.meta?.monitor && (
-            <Meta
-              label="monitor"
-              value={`${shot.meta.monitor.name} ${shot.meta.monitor.width}×${shot.meta.monitor.height}`}
-              mono
-            />
+            <Meta label="monitor" value={`${shot.meta.monitor.name} ${shot.meta.monitor.width}×${shot.meta.monitor.height}`} mono />
           )}
           {shot.meta?.blobPath && (
-            <Meta
-              label="blob"
-              value={`${shot.meta.blobPath} · ${(shot.meta.blobSize ?? 0).toLocaleString()} B`}
-              mono
-            />
+            <Meta label="blob" value={`${shot.meta.blobPath} · ${(shot.meta.blobSize ?? 0).toLocaleString()} B`} mono />
           )}
           {shot.meta?.eventId && <Meta label="event" value={shot.meta.eventId} mono />}
           {shot.meta?.sessionId && <Meta label="session" value={shot.meta.sessionId} mono />}
@@ -330,7 +238,7 @@ const Meta = ({ label, value, mono }) => (
   </div>
 );
 
-// ── Tweaks panel ─────────────────────────────────────────────────────────────
+// ── Tweaks defaults (kept from original app) ─────────────────────────────────
 const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{
   "density": "comfortable",
   "showLeaders": true,
@@ -338,26 +246,12 @@ const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{
   "playheadBpm": 0
 }/*EDITMODE-END*/;
 
-const TweaksUI = ({ t, setTweak }) => {
-  return (
-    <TweaksPanel title="Tweaks">
-      <TweakSection label="Density" />
-      <TweakRadio label="size" value={t.density} onChange={(v) => setTweak("density", v)}
-        options={[{ value: "comfortable", label: "Comfy" }, { value: "compact", label: "Compact" }]} />
-      <TweakSection label="Timeline" />
-      <TweakRadio label="ruler" value={t.timeFormat} onChange={(v) => setTweak("timeFormat", v)}
-        options={[{ value: "clock-only", label: "Clock" }, { value: "date-clock", label: "Date+clock" }]} />
-      <TweakToggle label="leader lines on fan" value={t.showLeaders} onChange={(v) => setTweak("showLeaders", v)} />
-    </TweaksPanel>
-  );
-};
-
-// ── App ──────────────────────────────────────────────────────────────────────
-const App = () => {
+// ── Capture view: the original timeline experience, lifted out of App() ──
+const CaptureView = () => {
   const [pps, setPps] = useStateA(1.2);
   const [viewStart, setViewStart] = useStateA(0);
   const [playhead, setPlayhead] = useStateA(0);
-  const [picked, setPicked] = useStateA(null); // { shot, cluster }
+  const [picked, setPicked] = useStateA(null);
   const [t, setTweak] = useTweaks(TWEAK_DEFAULTS);
 
   const [tracks, setTracks] = useStateA([]);
@@ -384,7 +278,7 @@ const App = () => {
       const { tracks: ts, range: r } = await loadEnvelopes(limit);
       setTracks(ts);
       setRange(r);
-      window.RANGE = r; // Timeline reads window.RANGE for pan clamps
+      window.RANGE = r;
       if (!initialFitRef.current) {
         fitView(r);
         initialFitRef.current = true;
@@ -399,10 +293,10 @@ const App = () => {
 
   useEffectA(() => { load(); }, [load]);
 
-  // keyboard nav
   useEffectA(() => {
     const handler = (e) => {
       if (picked) return;
+      if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
       if (e.key === "ArrowLeft")  setPlayhead((p) => clamp(p - 5, range.start, range.end));
       if (e.key === "ArrowRight") setPlayhead((p) => clamp(p + 5, range.start, range.end));
       if (e.key === "+" || e.key === "=") setPps((p) => clamp(p * 1.4, MIN_PPS, MAX_PPS));
@@ -418,19 +312,59 @@ const App = () => {
   const hasData = tracks.length > 0;
 
   return (
-    <div style={{ height: "100%", display: "flex", flexDirection: "column" }}>
-      <TopBar
-        playhead={playhead}
-        pps={pps} setPps={setPps}
-        viewStart={viewStart} setViewStart={setViewStart}
-        range={range}
-        setPlayhead={setPlayhead}
-        limit={limit} setLimit={setLimit}
-        onReload={load}
-        loading={loading}
-        lastLoaded={lastLoaded}
-        error={error}
-      />
+    <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
+      {/* small sub-toolbar for the capture page only */}
+      <div style={{
+        height: 40, padding: "0 16px",
+        display: "flex", alignItems: "center", gap: 10,
+        background: "var(--bg-2)", borderBottom: "1px solid var(--line-soft)",
+      }}>
+        <span className="mono" style={{ fontSize: 10, color: "var(--muted)", textTransform: "uppercase", letterSpacing: "0.06em" }}>limit</span>
+        <select
+          value={limit}
+          onChange={(e) => setLimit(parseInt(e.target.value, 10))}
+          className="mono"
+          style={{
+            padding: "4px 8px",
+            background: "var(--bg)",
+            border: "1px solid var(--line)",
+            borderRadius: 6,
+            color: "var(--text-2)",
+            fontSize: 11,
+          }}
+        >
+          <option value="100">100</option>
+          <option value="500">500</option>
+          <option value="2000">2000</option>
+          <option value="10000">10000</option>
+        </select>
+        <button
+          onClick={load} disabled={loading}
+          style={{
+            padding: "4px 10px",
+            background: "var(--surface)",
+            border: "1px solid var(--line)",
+            borderRadius: 6,
+            color: "var(--text-2)",
+            fontSize: 12,
+            cursor: "pointer",
+          }}
+        >
+          {loading ? "loading…" : "reload"}
+        </button>
+        {error ? (
+          <span className="mono" title={error} style={{ fontSize: 10, color: "var(--danger)", maxWidth: 300, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            {error}
+          </span>
+        ) : lastLoaded ? (
+          <span className="mono" style={{ fontSize: 10, color: "var(--faint)" }}>{fmtClock(lastLoaded / 1000)}</span>
+        ) : null}
+        <div style={{ flex: 1 }} />
+        <div className="mono" style={{ fontSize: 12, color: "var(--text-2)" }}>
+          {fmtDate(playhead)} {fmtClock(playhead)} · {pps.toFixed(2)} px/s
+        </div>
+      </div>
+
       {hasData ? (
         <Timeline
           tracks={tracks}
@@ -464,7 +398,20 @@ const App = () => {
           )}
         </div>
       )}
-      <HintStrip />
+
+      {/* hint strip */}
+      <div style={{
+        height: 28, borderTop: "1px solid var(--line)",
+        background: "var(--bg-2)",
+        display: "flex", alignItems: "center", padding: "0 16px",
+        gap: 18, fontSize: 11, color: "var(--muted)",
+      }}>
+        <Hint k="drag" v="pan" />
+        <Hint k="scroll" v="zoom" />
+        <Hint k="⇧ scroll" v="pan" />
+        <Hint k="click ruler" v="set playhead" />
+        <Hint k="click thumb" v="open inspector" />
+      </div>
 
       {picked && (
         <Inspector
@@ -474,8 +421,88 @@ const App = () => {
           onPick={(s, c) => setPicked({ shot: s, cluster: c })}
         />
       )}
+    </div>
+  );
+};
 
-      <TweaksUI t={t} setTweak={setTweak} />
+const Hint = ({ k, v }) => (
+  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+    <span className="mono" style={{
+      padding: "1px 6px", borderRadius: 3,
+      background: "var(--surface)", border: "1px solid var(--line)",
+      color: "var(--text-2)", fontSize: 10,
+    }}>{k}</span>
+    <span>{v}</span>
+  </div>
+);
+
+// ── App ──────────────────────────────────────────────────────────────────────
+const App = () => {
+  const [tab, setTabState] = useStateA(readHashTab);
+  const [builderRange, setBuilderRange] = useStateA(null);
+  const [toast, setToast] = useStateA(null);
+
+  const setTab = (next) => {
+    setTabState(next);
+    window.location.hash = `#/${next}`;
+  };
+
+  useEffectA(() => {
+    const onHash = () => setTabState(readHashTab());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  // Auto-dismiss toast.
+  useEffectA(() => {
+    if (!toast) return;
+    const id = setTimeout(() => setToast(null), 3200);
+    return () => clearTimeout(id);
+  }, [toast]);
+
+  const openBuilder = (range) => {
+    setBuilderRange(range);
+    setTab("builder");
+  };
+
+  const onReportCreated = (rep) => {
+    setBuilderRange(null);
+    setTab("reports");
+    setToast(`report ${rep.id.slice(0, 8)} created · ${rep.segment_ids.length} segments`);
+  };
+
+  return (
+    <div style={{ height: "100%", display: "flex", flexDirection: "column" }}>
+      <TopBar tab={tab} setTab={setTab} builderActive={!!builderRange} />
+
+      {tab === "capture" && <CaptureView />}
+      {tab === "reports" && <ReportsView onOpenBuilder={openBuilder} />}
+      {tab === "builder" && (
+        builderRange
+          ? <BuilderView
+              range={builderRange}
+              onBack={() => { setBuilderRange(null); setTab("reports"); }}
+              onReportCreated={onReportCreated}
+            />
+          : (
+            <div style={{ flex: 1, display: "grid", placeItems: "center", color: "var(--muted)" }} className="mono">
+              no range picked — go to reports and brush a range first
+            </div>
+          )
+      )}
+
+      {toast && (
+        <div style={{
+          position: "fixed", bottom: 24, left: "50%", transform: "translateX(-50%)",
+          background: "var(--surface)", border: "1px solid var(--accent)",
+          borderRadius: 6, padding: "8px 16px",
+          color: "var(--text)", fontSize: 12, fontFamily: "var(--mono)",
+          boxShadow: "0 8px 20px -8px rgba(0,0,0,0.5)",
+          zIndex: 200,
+        }}>
+          {toast}
+        </div>
+      )}
     </div>
   );
 };

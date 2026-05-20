@@ -14,6 +14,8 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 sensorium = { path = "..", default-features = false, features = ["viewer"] }
+# Note: `viewer` already implies `process` — the segment + report HTTP API
+# is part of the viewer surface, so the Tauri shell needs the process store too.
 tauri = { version = "2", features = [] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-clipboard-manager = "2"

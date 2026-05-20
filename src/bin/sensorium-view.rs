@@ -7,6 +7,8 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
+use sensorium::config::Config;
+use sensorium::process::Store;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
@@ -18,29 +20,87 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    let (root, addr) = parse_args()?;
+    let args = parse_args()?;
+
+    // Config is *optional* when an explicit root is given — the original
+    // documented usage was `sensorium-view <fs-sink-root>` with no config
+    // file in cwd, and we keep that working. Without a config we fall back
+    // to ProcessConfig defaults for the process db.
+    let cfg = match Config::load(&args.config) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            if args.root.is_none() {
+                return Err(e).with_context(|| {
+                    format!("load config {} (needed to infer fs root)", args.config.display())
+                });
+            }
+            tracing::warn!(
+                error = %e,
+                "config {} not loaded; using defaults for process db",
+                args.config.display()
+            );
+            None
+        }
+    };
+
+    let root = match args.root {
+        Some(p) => p,
+        None => cfg
+            .as_ref()
+            .and_then(|c| c.sinks.fs.as_ref().map(|t| t.inner.path.clone()))
+            .context("no fs-sink in config and no --root provided")?,
+    };
+
+    let (db_path, idle_gap_ms) = match cfg {
+        Some(c) => (c.process.db_path, c.process.idle_gap_ms),
+        None => {
+            let defaults = sensorium::process::ProcessConfig::default();
+            (defaults.db_path, defaults.idle_gap_ms)
+        }
+    };
+
+    let store = Store::open(&db_path)
+        .await
+        .context("open process store")?;
+
+    let addr = SocketAddr::from(([127, 0, 0, 1], args.port));
     let listener = sensorium::viewer::bind(&root, addr).await?;
     let bound = listener.local_addr()?;
-    info!(addr = %bound, root = %root.display(), "sensorium-view listening");
+    info!(addr = %bound, root = %root.display(), db = %db_path.display(), "sensorium-view listening");
     println!("open http://{}/", bound);
-    sensorium::viewer::serve(listener, root).await
+    sensorium::viewer::serve(listener, root, store, idle_gap_ms).await
 }
 
-fn parse_args() -> Result<(PathBuf, SocketAddr)> {
-    let mut args = std::env::args().skip(1);
+struct Args {
+    root: Option<PathBuf>,
+    config: PathBuf,
+    port: u16,
+}
+
+fn parse_args() -> Result<Args> {
+    let mut it = std::env::args().skip(1);
     let mut root: Option<PathBuf> = None;
+    let mut config: PathBuf = PathBuf::from("config.toml");
     let mut port: u16 = 8765;
-    while let Some(a) = args.next() {
+    while let Some(a) = it.next() {
         match a.as_str() {
             "--port" | "-p" => {
-                port = args
+                port = it
                     .next()
                     .context("--port requires a value")?
                     .parse()
                     .context("invalid port")?;
             }
+            "--config" | "-c" => {
+                config = PathBuf::from(it.next().context("--config requires a value")?);
+            }
             "-h" | "--help" => {
-                println!("usage: sensorium-view <fs-sink-root> [--port 8765]");
+                println!(
+                    "usage: sensorium-view [<fs-sink-root>] [--config config.toml] [--port 8765]\n\n\
+                     With <fs-sink-root>: config.toml is optional; the process db falls back\n\
+                     to its ProcessConfig defaults.\n\
+                     Without <fs-sink-root>: config.toml is required to find [sinks.fs]."
+                );
                 std::process::exit(0);
             }
             other => {
@@ -51,6 +111,5 @@ fn parse_args() -> Result<(PathBuf, SocketAddr)> {
             }
         }
     }
-    let root = root.context("usage: sensorium-view <fs-sink-root> [--port 8765]")?;
-    Ok((root, SocketAddr::from(([127, 0, 0, 1], port))))
+    Ok(Args { root, config, port })
 }

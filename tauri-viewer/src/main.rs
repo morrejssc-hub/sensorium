@@ -17,6 +17,8 @@ use std::sync::Mutex;
 
 use anyhow::{Context, Result};
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
+use sensorium::config::Config;
+use sensorium::process::Store;
 use serde::{Deserialize, Serialize};
 use tauri::{
     AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
@@ -26,16 +28,72 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
-fn parse_root() -> Result<PathBuf> {
-    if let Some(arg) = std::env::args().nth(1) {
-        return Ok(PathBuf::from(arg));
+struct Startup {
+    root: PathBuf,
+    db_path: PathBuf,
+    idle_gap_ms: u64,
+}
+
+/// Resolve the fs-sink root + process db path from CLI args and config.
+///
+/// Argv: `[fs-sink-root] [--config <path>]`. Env fallbacks: `SENSORIUM_FS_ROOT`
+/// for the root, `SENSORIUM_CONFIG` for the config path. We prefer loading
+/// the same config.toml `sensoriumd` uses so the segment store path and
+/// idle-gap heuristic stay consistent across processes.
+fn parse_startup() -> Result<Startup> {
+    let mut cli_root: Option<PathBuf> = None;
+    let mut cli_cfg: Option<PathBuf> = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--config" | "-c" => {
+                cli_cfg = Some(PathBuf::from(
+                    args.next().context("--config requires a value")?,
+                ));
+            }
+            other if cli_root.is_none() => cli_root = Some(PathBuf::from(other)),
+            other => anyhow::bail!("unexpected argument: {other}"),
+        }
     }
-    if let Ok(env) = std::env::var("SENSORIUM_FS_ROOT") {
-        return Ok(PathBuf::from(env));
-    }
-    anyhow::bail!(
-        "fs-sink root not provided: pass as first arg or set SENSORIUM_FS_ROOT"
-    )
+
+    let cfg_path = cli_cfg
+        .or_else(|| std::env::var("SENSORIUM_CONFIG").ok().map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("config.toml"));
+    // We try to load config.toml but don't hard-fail if it's missing — the
+    // common Tauri-shell case is "just point me at the fs root, use sane
+    // defaults for the process db". Defaults match ProcessConfig::default().
+    let cfg_loaded = Config::load(&cfg_path).ok();
+
+    let root = cli_root
+        .or_else(|| std::env::var("SENSORIUM_FS_ROOT").ok().map(PathBuf::from))
+        .or_else(|| {
+            cfg_loaded
+                .as_ref()
+                .and_then(|c| c.sinks.fs.as_ref().map(|t| t.inner.path.clone()))
+        })
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "fs-sink root not provided: pass as first arg, set SENSORIUM_FS_ROOT, or configure [sinks.fs] in {}",
+                cfg_path.display()
+            )
+        })?;
+
+    let (db_path, idle_gap_ms) = match cfg_loaded {
+        Some(c) => (c.process.db_path, c.process.idle_gap_ms),
+        None => {
+            // Fall back next to the fs-sink so we don't drag an extra
+            // dirs/XDG-resolution dep into the tauri shell. In practice
+            // users will have a config.toml.
+            let default_db = root.join("process.sqlite");
+            (default_db, 5 * 60 * 1000)
+        }
+    };
+
+    Ok(Startup {
+        root,
+        db_path,
+        idle_gap_ms,
+    })
 }
 
 /// Snapshot of the clipboard image we picked up at the most recent hotkey
@@ -182,20 +240,32 @@ fn main() -> Result<()> {
         )
         .init();
 
-    let root = parse_root()?;
+    let startup = parse_startup()?;
     let rt = tokio::runtime::Runtime::new().context("build tokio runtime")?;
 
     let addr = SocketAddr::from(([127, 0, 0, 1], 0));
     let listener = rt
-        .block_on(sensorium::viewer::bind(&root, addr))
+        .block_on(sensorium::viewer::bind(&startup.root, addr))
         .context("bind viewer listener")?;
     let bound = listener.local_addr()?;
     let url = format!("http://{}/", bound);
-    info!(%url, root = %root.display(), "tauri viewer starting");
+    let store = rt
+        .block_on(Store::open(&startup.db_path))
+        .context("open process store")?;
+    info!(
+        %url,
+        root = %startup.root.display(),
+        db = %startup.db_path.display(),
+        "tauri viewer starting"
+    );
 
-    let serve_root = root.clone();
+    let serve_root = startup.root.clone();
+    let serve_store = store.clone();
+    let idle_gap_ms = startup.idle_gap_ms;
     rt.spawn(async move {
-        if let Err(e) = sensorium::viewer::serve(listener, serve_root).await {
+        if let Err(e) =
+            sensorium::viewer::serve(listener, serve_root, serve_store, idle_gap_ms).await
+        {
             tracing::error!(error = %e, "viewer server exited");
         }
     });

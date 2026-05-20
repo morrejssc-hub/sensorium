@@ -255,4 +255,121 @@ function buildTracks(items) {
   return { tracks, range };
 }
 
-Object.assign(window, { APPS, loadEnvelopes });
+// ── process API (segments + reports) ────────────────────────────────────────
+// The viewer is a single-page client of `process.sqlite`. Writes always go
+// through the daemon — these helpers post JSON and expect EditResponse /
+// SegmentRow / ReportRow shapes from src/viewer/mod.rs.
+
+const HTTP_ACCEPT_JSON = { "accept": "application/json" };
+const HTTP_JSON = { "accept": "application/json", "content-type": "application/json" };
+
+async function jsonOrThrow(res) {
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new Error(`${res.status} ${res.statusText}${body ? `: ${body}` : ""}`);
+  }
+  return res.json();
+}
+
+// Segments use Unix-millis timestamps over the wire; the rest of the SPA
+// works in Unix-seconds (matches Envelope timestamps). These helpers keep
+// the conversion in one place so callers don't have to remember.
+const tsToMs = (sec) => Math.round(sec * 1000);
+const tsFromMs = (ms) => ms / 1000;
+
+function segmentForUi(seg) {
+  // Mirror the SegmentRow shape but project times into seconds for ergonomic
+  // math against viewStart/pps. Keep the raw values around in `_raw` so edit
+  // calls can echo back the original millis if needed.
+  return {
+    ...seg,
+    start_sec: tsFromMs(seg.start_ts),
+    end_sec: seg.end_ts == null ? null : tsFromMs(seg.end_ts),
+  };
+}
+
+async function loadSegments({ from, to, includeSuspended = false } = {}) {
+  const qs = new URLSearchParams();
+  if (from != null) qs.set("from", String(tsToMs(from)));
+  if (to != null) qs.set("to", String(tsToMs(to)));
+  if (includeSuspended) qs.set("include_suspended", "true");
+  const res = await fetch(`/api/segments?${qs.toString()}`, { headers: HTTP_ACCEPT_JSON });
+  const items = await jsonOrThrow(res);
+  return items.map(segmentForUi);
+}
+
+async function runSegmenter() {
+  const res = await fetch(`/api/segments/run`, { method: "POST", headers: HTTP_ACCEPT_JSON });
+  return jsonOrThrow(res);
+}
+
+async function splitSegment(id, atSec) {
+  const res = await fetch(`/api/segments/${encodeURIComponent(id)}/split`, {
+    method: "POST", headers: HTTP_JSON,
+    body: JSON.stringify({ at_ts: tsToMs(atSec) }),
+  });
+  return jsonOrThrow(res);
+}
+
+async function mergeSegments(ids) {
+  const res = await fetch(`/api/segments/merge`, {
+    method: "POST", headers: HTTP_JSON,
+    body: JSON.stringify({ ids }),
+  });
+  return jsonOrThrow(res);
+}
+
+async function moveSegmentBoundary(left, right, atSec) {
+  const res = await fetch(`/api/segments/move-boundary`, {
+    method: "POST", headers: HTTP_JSON,
+    body: JSON.stringify({ left, right, new_boundary_ts: tsToMs(atSec) }),
+  });
+  return jsonOrThrow(res);
+}
+
+async function relabelSegment(id, hint) {
+  const res = await fetch(`/api/segments/${encodeURIComponent(id)}/relabel`, {
+    method: "POST", headers: HTTP_JSON,
+    body: JSON.stringify({ hint: hint || null }),
+  });
+  return jsonOrThrow(res);
+}
+
+async function suspendSegment(id) {
+  const res = await fetch(`/api/segments/${encodeURIComponent(id)}/suspend`, {
+    method: "POST", headers: HTTP_ACCEPT_JSON,
+  });
+  return jsonOrThrow(res);
+}
+
+async function loadReports({ includeStale = false } = {}) {
+  const qs = new URLSearchParams();
+  if (includeStale) qs.set("include_stale", "true");
+  const res = await fetch(`/api/reports?${qs.toString()}`, { headers: HTTP_ACCEPT_JSON });
+  return jsonOrThrow(res);
+}
+
+async function getReport(id) {
+  const res = await fetch(`/api/reports/${encodeURIComponent(id)}`, { headers: HTTP_ACCEPT_JSON });
+  return jsonOrThrow(res);
+}
+
+async function createReport({ rangeStartSec, rangeEndSec, segmentIds = null, bodyMd = null }) {
+  const res = await fetch(`/api/reports`, {
+    method: "POST", headers: HTTP_JSON,
+    body: JSON.stringify({
+      range_start: tsToMs(rangeStartSec),
+      range_end: tsToMs(rangeEndSec),
+      segment_ids: segmentIds,
+      body_md: bodyMd,
+    }),
+  });
+  return jsonOrThrow(res);
+}
+
+Object.assign(window, {
+  APPS, loadEnvelopes,
+  loadSegments, runSegmenter,
+  splitSegment, mergeSegments, moveSegmentBoundary, relabelSegment, suspendSegment,
+  loadReports, getReport, createReport,
+});

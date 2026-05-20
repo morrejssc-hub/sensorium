@@ -35,7 +35,7 @@ source-active-window = ["dep:xcap", "dep:image", "dep:webp", "dep:windows-sys"]
 # default. Sink features only gate sinks that pull non-trivial deps.
 sink-s3 = ["dep:rust-s3"]
 sink-backend = ["dep:reqwest"]
-viewer = ["dep:axum", "dep:tower-http"]
+viewer = ["dep:axum", "dep:tower-http", "process"]
 process = ["dep:clap"]
 
 [dependencies]

@@ -1,0 +1,1265 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8" />
+<title>sensorium · viewer 草图 v2</title>
+<meta name="viewport" content="width=1480" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+<style>
+  :root {
+    /* lifted from src/viewer/index.html so this sketch matches the live app */
+    --bg:        oklch(0.165 0.008 250);
+    --bg-2:      oklch(0.205 0.010 250);
+    --surface:   oklch(0.245 0.010 250);
+    --surface-2: oklch(0.295 0.012 250);
+    --line:      oklch(0.345 0.012 250);
+    --line-soft: oklch(0.285 0.010 250);
+    --text:      oklch(0.945 0.005 250);
+    --text-2:    oklch(0.755 0.012 250);
+    --muted:     oklch(0.555 0.014 250);
+    --faint:     oklch(0.405 0.012 250);
+    --accent:    oklch(0.745 0.155 52);   /* sodium */
+    --accent-2:  oklch(0.795 0.135 198);  /* cyan */
+    --danger:    oklch(0.70 0.18 25);
+
+    /* segment palette — distinct hues, low chroma so backgrounds stay subtle */
+    --seg-1:     oklch(0.62 0.14 145);   /* green   · auto */
+    --seg-2:     oklch(0.66 0.14 240);   /* blue    · auto */
+    --seg-3:     oklch(0.68 0.14  35);   /* orange  · user  */
+    --seg-4:     oklch(0.64 0.13 300);   /* violet  · auto  */
+    --seg-5:     oklch(0.70 0.14 180);   /* teal    · auto  */
+    --seg-6:     oklch(0.66 0.14  90);   /* yellow  · auto  */
+    --seg-sus:   oklch(0.45 0.02 250);   /* suspended grey  */
+
+    --mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    -webkit-font-smoothing: antialiased;
+  }
+  body { padding: 40px 28px 80px; }
+  .mono { font-family: var(--mono); font-feature-settings: "ss01","cv11"; letter-spacing: -0.01em; }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; }
+
+  /* sketch-doc shell ── this file is a static design doc, so add some chrome */
+  .doc-head {
+    max-width: 1380px;
+    margin: 0 auto 28px;
+    display: flex; align-items: baseline; gap: 16px;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 18px;
+  }
+  .doc-head h1 {
+    margin: 0; font-size: 22px; font-weight: 500; letter-spacing: -0.02em;
+  }
+  .doc-head h1 .dot { color: var(--accent); }
+  .doc-head .sub { color: var(--muted); font-size: 13px; }
+  .doc-head nav { margin-left: auto; display: flex; gap: 14px; font-size: 12px; }
+  .doc-head nav a { color: var(--text-2); text-decoration: none; border-bottom: 1px dashed transparent; }
+  .doc-head nav a:hover { color: var(--accent); border-color: var(--accent); }
+
+  section.view {
+    max-width: 1380px;
+    margin: 0 auto 56px;
+  }
+  section.view > header {
+    display: flex; align-items: baseline; gap: 14px;
+    margin-bottom: 12px;
+  }
+  section.view > header .ix {
+    font-family: var(--mono); font-size: 11px; color: var(--muted);
+    letter-spacing: 0.12em; text-transform: uppercase;
+    padding: 2px 8px; border: 1px solid var(--line); border-radius: 3px;
+  }
+  section.view > header h2 {
+    margin: 0; font-size: 17px; font-weight: 500; letter-spacing: -0.01em;
+  }
+  section.view > header .note {
+    margin-left: auto; color: var(--muted); font-size: 12px;
+  }
+
+  /* the chrome that wraps each "screenshot of a page" */
+  .frame {
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    overflow: hidden;
+    box-shadow: 0 30px 60px -24px rgba(0,0,0,0.55);
+    background: var(--bg);
+  }
+
+  /* ─── shared topbar (matches app.jsx TopBar) ──────────────────────────── */
+  .topbar {
+    height: 56px;
+    border-bottom: 1px solid var(--line);
+    background: var(--bg-2);
+    display: flex; align-items: center;
+    padding: 0 16px; gap: 16px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand .mark {
+    width: 22px; height: 22px; border-radius: 5px;
+    background: radial-gradient(circle at 30% 30%, var(--accent), oklch(0.45 0.10 50));
+    box-shadow: 0 0 0 1px oklch(1 0 0 / 0.1), 0 4px 12px -4px var(--accent);
+  }
+  .brand .name { font-weight: 600; letter-spacing: -0.01em; }
+  .brand .badge {
+    font-family: var(--mono); font-size: 10px;
+    padding: 2px 6px; background: var(--surface);
+    border: 1px solid var(--line); border-radius: 4px;
+    color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em;
+  }
+  .brand .badge.live { color: var(--accent); border-color: color-mix(in oklch, var(--accent) 50%, var(--line)); }
+  .tabs { display: flex; gap: 4px; padding: 4px; background: var(--surface); border: 1px solid var(--line); border-radius: 7px; }
+  .tabs button {
+    padding: 4px 12px; font-size: 12px; color: var(--muted);
+    border-radius: 5px;
+  }
+  .tabs button.on { color: var(--text); background: var(--surface-2); }
+  .tabs button:hover { color: var(--text); }
+  .spacer { flex: 1; }
+  .btn {
+    padding: 6px 10px;
+    background: var(--surface); border: 1px solid var(--line); border-radius: 6px;
+    color: var(--text-2); font-size: 12px;
+  }
+  .btn:hover { color: var(--text); border-color: var(--text-2); }
+  .btn.primary { color: oklch(0.18 0.02 50); background: var(--accent); border-color: var(--accent); font-weight: 500; }
+  .btn.primary:hover { color: oklch(0.18 0.02 50); }
+  .btn.ghost { background: transparent; }
+  .btn.danger { color: var(--danger); border-color: color-mix(in oklch, var(--danger) 40%, var(--line)); }
+  .readout {
+    font-family: var(--mono); display: flex; flex-direction: column;
+    align-items: flex-end; line-height: 1.15;
+  }
+  .readout .small { font-size: 11px; color: var(--muted); }
+  .readout .big { font-size: 14px; }
+  .divider-v { width: 1px; height: 28px; background: var(--line); }
+  .zoom { display: flex; gap: 6px; align-items: center; }
+  .zoom .px {
+    font-family: var(--mono); min-width: 76px; text-align: center;
+    font-size: 11px; color: var(--text-2);
+    padding: 6px 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+  }
+  .select {
+    font-family: var(--mono); font-size: 11px;
+    padding: 6px 10px; background: var(--bg);
+    border: 1px solid var(--line); border-radius: 6px; color: var(--text-2);
+  }
+
+  /* ─── timeline body ──────────────────────────────────────────────────── */
+  .stage { display: flex; min-height: 520px; background: var(--bg); }
+  .stage.tall { min-height: 660px; }
+  .sources {
+    width: 200px; flex-shrink: 0;
+    border-right: 1px solid var(--line);
+    background: var(--bg-2);
+    display: flex; flex-direction: column;
+  }
+  .sources-h {
+    height: 56px; border-bottom: 1px solid var(--line);
+    display: flex; align-items: flex-end;
+    padding: 0 14px 8px;
+    color: var(--muted); font-size: 11px;
+    letter-spacing: 0.08em; text-transform: uppercase;
+  }
+  .src {
+    padding: 14px;
+    border-bottom: 1px solid var(--line-soft);
+    display: flex; flex-direction: column; justify-content: center;
+  }
+  .src .l { font-weight: 500; font-size: 14px; color: var(--text); }
+  .src .s { font-family: var(--mono); margin-top: 4px; font-size: 10px; color: var(--muted); }
+  .src .c { font-family: var(--mono); margin-top: 2px; font-size: 10px; color: var(--faint); }
+
+  .canvas {
+    flex: 1; position: relative; overflow: hidden;
+    background:
+      repeating-linear-gradient(90deg, transparent 0 119px, oklch(1 0 0 / 0.012) 119px 120px),
+      var(--bg);
+  }
+  /* ruler */
+  .ruler {
+    position: relative; height: 56px;
+    background: linear-gradient(180deg, var(--bg-2), var(--bg));
+    border-bottom: 1px solid var(--line);
+    overflow: hidden;
+  }
+  .tick { position: absolute; width: 1px; background: var(--line); }
+  .tick.minor { background: var(--line-soft); }
+  .label {
+    position: absolute; transform: translateX(-50%);
+    font-family: var(--mono); font-size: 11px; color: var(--text-2);
+    white-space: nowrap; letter-spacing: 0.02em;
+  }
+  .label.noon { color: var(--accent-2); }
+
+  .playhead {
+    position: absolute; top: 0; bottom: 0;
+    border-left: 1.5px solid var(--accent);
+    pointer-events: none; z-index: 30;
+  }
+  .playhead-pill {
+    position: absolute; top: 2px;
+    transform: translateX(-50%);
+    background: var(--accent); color: oklch(0.18 0.02 50);
+    font-family: var(--mono); font-size: 10px; font-weight: 600;
+    padding: 2px 6px; border-radius: 3px; white-space: nowrap;
+    pointer-events: none; z-index: 31;
+  }
+
+  /* track row */
+  .row {
+    position: relative;
+    height: 122px;
+    border-bottom: 1px solid var(--line-soft);
+    background: var(--bg);
+  }
+  .row.compact { height: 92px; }
+  .row .baseline {
+    position: absolute; left: 0; right: 0; top: 122px;
+    height: 1px; background: var(--line-soft); opacity: 0.6;
+  }
+  .thumb {
+    position: absolute; top: 18px;
+    width: 168px; height: 102px;
+    background: linear-gradient(135deg, oklch(0.30 0.04 240) 0%, oklch(0.20 0.03 240) 60%, oklch(0.13 0.02 240) 100%);
+    border-radius: 6px;
+    outline: 1px solid var(--line);
+    overflow: hidden;
+    cursor: pointer;
+  }
+  .thumb.code {
+    background: linear-gradient(135deg, oklch(0.32 0.05 250) 0%, oklch(0.22 0.04 250) 60%, oklch(0.14 0.02 250) 100%);
+  }
+  .thumb.term {
+    background: linear-gradient(135deg, oklch(0.30 0.04 145) 0%, oklch(0.20 0.03 145) 60%, oklch(0.13 0.02 145) 100%);
+  }
+  .thumb.browser {
+    background: linear-gradient(135deg, oklch(0.32 0.05 35) 0%, oklch(0.22 0.04 35) 60%, oklch(0.14 0.02 35) 100%);
+  }
+  .thumb.chat {
+    background: linear-gradient(135deg, oklch(0.30 0.04 300) 0%, oklch(0.20 0.03 300) 60%, oklch(0.13 0.02 300) 100%);
+  }
+  .thumb::before {
+    content: ""; position: absolute; inset: 0;
+    background:
+      linear-gradient(180deg, oklch(1 0 0 / 0.08) 0%, transparent 40%),
+      repeating-linear-gradient(0deg, transparent 0 3px, rgba(0,0,0,.15) 3px 4px);
+  }
+  .thumb::after {
+    content: ""; position: absolute; left: 8%; top: 18%; width: 60%; height: 8%;
+    background: oklch(1 0 0 / 0.12); border-radius: 1px;
+  }
+  .thumb .bar {
+    position: absolute; left: 8%; width: 40%; height: 6%;
+    background: oklch(1 0 0 / 0.08); border-radius: 1px;
+  }
+  .thumb .bar.b2 { top: 38%; width: 70%; }
+  .thumb .bar.b3 { top: 52%; width: 55%; }
+  .thumb .bar.b4 { top: 66%; width: 65%; }
+
+  .thumb .tickmark {
+    position: absolute; left: 84px; top: 106px;
+    width: 1px; height: 4px; background: var(--muted); opacity: 0.7;
+  }
+
+  .stackbadge {
+    position: absolute; top: 12px; right: -6px;
+    background: var(--accent); color: oklch(0.18 0.02 50);
+    font-family: var(--mono); font-size: 10px; font-weight: 700;
+    padding: 2px 6px; border-radius: 999px;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.5);
+  }
+
+  /* hint strip */
+  .hints {
+    height: 28px;
+    border-top: 1px solid var(--line);
+    background: var(--bg-2);
+    display: flex; align-items: center;
+    padding: 0 16px; gap: 18px;
+    font-size: 11px; color: var(--muted);
+  }
+  .hint { display: flex; align-items: center; gap: 6px; }
+  .hint .k {
+    font-family: var(--mono); padding: 1px 6px; border-radius: 3px;
+    background: var(--surface); border: 1px solid var(--line);
+    color: var(--text-2); font-size: 10px;
+  }
+
+  /* ─── segment overlay (the new visual element) ───────────────────────── */
+  /* segments sit BEHIND thumbnails (z-index 1) and span all rows.
+     boundary = dashed vertical line spanning the full track area.
+     fill    = subtle tinted background between two boundaries. */
+  .seg-layer {
+    position: absolute; left: 0; right: 0;
+    top: 56px;   /* below ruler */
+    bottom: 0;
+    pointer-events: none;
+    z-index: 1;
+  }
+  .seg-fill {
+    position: absolute; top: 0; bottom: 0;
+    pointer-events: auto;
+    cursor: pointer;
+    /* a vertical stripe with subtle tint + diagonal hatch for texture */
+    background-color: color-mix(in oklch, currentColor 14%, transparent);
+  }
+  .seg-fill::before {
+    /* hatch for stronger identity but very subtle */
+    content: "";
+    position: absolute; inset: 0;
+    background-image: repeating-linear-gradient(
+      45deg,
+      transparent 0 6px,
+      color-mix(in oklch, currentColor 8%, transparent) 6px 7px
+    );
+    pointer-events: none;
+  }
+  .seg-fill.selected {
+    background-color: color-mix(in oklch, currentColor 26%, transparent);
+    box-shadow:
+      inset 0  2px 0 color-mix(in oklch, currentColor 80%, transparent),
+      inset 0 -2px 0 color-mix(in oklch, currentColor 80%, transparent);
+  }
+  .seg-fill.suspended {
+    background: transparent;
+    color: var(--seg-sus) !important;
+  }
+  .seg-fill.suspended::before {
+    background-image: repeating-linear-gradient(45deg, transparent 0 4px, color-mix(in oklch, var(--seg-sus) 60%, transparent) 4px 5px);
+    opacity: 0.55;
+  }
+
+  .seg-bound {
+    position: absolute; top: 0; bottom: 0;
+    width: 0;
+    border-left: 1.5px dashed currentColor;
+    z-index: 2;
+    pointer-events: auto;
+    cursor: ew-resize;
+  }
+  .seg-bound::after {
+    content: ""; position: absolute; top: -4px; bottom: -4px; left: -5px; width: 11px;
+    /* widen hit target */
+  }
+  .seg-bound.session { border-left-style: solid; border-left-width: 2px; }
+
+  .seg-label {
+    position: absolute; top: 4px;
+    transform: translateX(0);
+    font-family: var(--mono); font-size: 10px; font-weight: 600;
+    padding: 2px 7px; border-radius: 3px;
+    color: var(--text);
+    background: color-mix(in oklch, currentColor 35%, var(--bg-2));
+    border: 1px solid currentColor;
+    white-space: nowrap;
+    pointer-events: auto;
+    z-index: 3;
+    letter-spacing: 0.02em;
+  }
+  .seg-label .id { color: color-mix(in oklch, currentColor 50%, var(--text)); opacity: 0.7; margin-right: 4px; }
+  .seg-label.selected {
+    color: oklch(0.18 0.02 50);
+    background: currentColor;
+    box-shadow: 0 4px 12px -2px color-mix(in oklch, currentColor 60%, transparent);
+  }
+  .seg-label.selected .id,
+  .seg-label.selected .txt { color: oklch(0.18 0.02 50); }
+  .seg-label.suspended {
+    text-decoration: line-through;
+    color: var(--seg-sus); background: var(--bg-2);
+    border-color: var(--seg-sus); opacity: 0.7;
+  }
+  .seg-label .origin {
+    display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+    background: currentColor; margin-right: 6px; vertical-align: 1px;
+    box-shadow: inset 0 0 0 1px rgba(0,0,0,0.3);
+  }
+  .seg-label .origin.user { background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; }
+
+  /* range brush (used in capture view and on the report-list page) */
+  .brush {
+    position: absolute; top: 0; bottom: 0;
+    background: color-mix(in oklch, var(--accent) 12%, transparent);
+    border-left: 1.5px solid var(--accent);
+    border-right: 1.5px solid var(--accent);
+    pointer-events: none;
+    z-index: 20;
+  }
+  .brush-handle {
+    position: absolute;
+    background: var(--accent);
+    width: 8px; height: 24px;
+    top: 50%; transform: translateY(-50%);
+    border-radius: 2px;
+    cursor: ew-resize;
+  }
+  .brush-handle.l { left: -4px; }
+  .brush-handle.r { right: -4px; }
+  .brush-tip {
+    position: absolute; top: -28px;
+    background: var(--accent); color: oklch(0.18 0.02 50);
+    font-family: var(--mono); font-size: 10px; font-weight: 600;
+    padding: 3px 8px; border-radius: 4px; white-space: nowrap;
+  }
+
+  /* ─── reports view ───────────────────────────────────────────────────── */
+  .reports-wrap {
+    display: grid;
+    grid-template-columns: 1fr 360px;
+    gap: 0;
+    min-height: 540px;
+  }
+  .reports-list { overflow-y: auto; }
+  .reports-side { border-left: 1px solid var(--line); background: var(--bg-2); padding: 22px; }
+  .reports-side h3 {
+    margin: 0 0 6px; font-size: 14px; font-weight: 500;
+  }
+  .reports-side .desc { color: var(--muted); font-size: 12px; margin-bottom: 18px; line-height: 1.5; }
+  .reports-side label {
+    display: block; font-family: var(--mono); font-size: 10px;
+    text-transform: uppercase; letter-spacing: 0.1em; color: var(--muted); margin-bottom: 6px; margin-top: 14px;
+  }
+  .reports-side input, .reports-side textarea {
+    width: 100%; padding: 8px 10px;
+    background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+    color: var(--text); font-family: var(--mono); font-size: 12px;
+    outline: none;
+  }
+  .reports-side input:focus { border-color: var(--accent); }
+  .reports-side .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .reports-side .cta { margin-top: 22px; display: flex; gap: 8px; }
+
+  .rep {
+    padding: 18px 26px;
+    border-bottom: 1px solid var(--line-soft);
+    display: grid;
+    grid-template-columns: 110px 1fr auto;
+    gap: 22px;
+    align-items: center;
+    cursor: pointer;
+    transition: background 0.12s;
+  }
+  .rep:hover { background: var(--bg-2); }
+  .rep .when {
+    font-family: var(--mono); font-size: 11px; color: var(--text-2); line-height: 1.5;
+  }
+  .rep .when .d { color: var(--text); }
+  .rep .when .r { color: var(--muted); }
+  .rep .title { font-size: 15px; font-weight: 500; color: var(--text); margin-bottom: 4px; }
+  .rep .blurb { font-size: 12px; color: var(--muted); line-height: 1.55; }
+  .rep .tags { display: flex; gap: 6px; margin-top: 8px; }
+  .rep .tag {
+    font-family: var(--mono); font-size: 9px; padding: 2px 7px;
+    border: 1px solid currentColor; border-radius: 3px;
+    text-transform: uppercase; letter-spacing: 0.08em;
+    color: var(--muted);
+  }
+  .rep .right {
+    display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
+    color: var(--muted); font-family: var(--mono); font-size: 10px;
+  }
+  .rep .stale {
+    color: var(--danger); border-color: var(--danger);
+  }
+
+  /* mini timeline preview inside reports header */
+  .rep-mini {
+    height: 84px;
+    border-bottom: 1px solid var(--line);
+    background: var(--bg-2);
+    position: relative;
+    overflow: hidden;
+    padding: 14px 26px;
+  }
+  .rep-mini .track-mini {
+    position: absolute; left: 26px; right: 26px; top: 36px; height: 28px;
+    background:
+      repeating-linear-gradient(90deg, transparent 0 49px, var(--line-soft) 49px 50px),
+      var(--bg);
+    border: 1px solid var(--line); border-radius: 4px;
+  }
+  .rep-mini .mini-seg {
+    position: absolute; top: 4px; bottom: 4px;
+    background-color: color-mix(in oklch, currentColor 30%, transparent);
+    border-left: 1px dashed currentColor;
+    border-right: 1px dashed currentColor;
+  }
+  .rep-mini h4 { margin: 0; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.1em; font-family: var(--mono); }
+
+  /* ─── builder view (segment editor) ──────────────────────────────────── */
+  .builder-bar {
+    display: flex; align-items: center; gap: 12px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--line);
+    background: var(--bg-2);
+  }
+  .builder-bar .step {
+    display: flex; align-items: center; gap: 8px;
+    color: var(--muted); font-size: 12px;
+  }
+  .builder-bar .step .n {
+    width: 18px; height: 18px; border-radius: 50%;
+    background: var(--surface); border: 1px solid var(--line);
+    color: var(--muted); font-family: var(--mono); font-size: 10px;
+    display: grid; place-items: center;
+  }
+  .builder-bar .step.on .n { background: var(--accent); color: oklch(0.18 0.02 50); border-color: var(--accent); }
+  .builder-bar .step.on { color: var(--text); }
+  .builder-bar .step.done .n { background: transparent; border-color: var(--accent); color: var(--accent); }
+  .builder-bar .arrow { color: var(--faint); }
+
+  .builder-bar .range-readout {
+    margin-left: auto;
+    font-family: var(--mono); font-size: 12px; color: var(--text-2);
+    padding: 5px 12px; border: 1px solid var(--line); border-radius: 6px;
+    background: var(--bg);
+  }
+  .builder-bar .range-readout .accent { color: var(--accent); }
+
+  .builder-body { display: grid; grid-template-columns: 1fr 320px; min-height: 580px; }
+  .builder-side {
+    border-left: 1px solid var(--line);
+    background: var(--bg-2);
+    display: flex; flex-direction: column;
+    min-height: 0;
+  }
+  .builder-side header {
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--line);
+  }
+  .builder-side header .sm { font-family: var(--mono); font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.12em; }
+  .builder-side header h3 { margin: 4px 0 2px; font-size: 16px; font-weight: 500; }
+  .builder-side header .meta { font-family: var(--mono); font-size: 11px; color: var(--text-2); }
+
+  .ins-meta {
+    margin: 0; padding: 14px 16px;
+    display: grid; grid-template-columns: 78px 1fr;
+    gap: 8px 12px;
+    border-bottom: 1px solid var(--line-soft);
+    font-size: 12px;
+  }
+  .ins-meta dt {
+    font-family: var(--mono); font-size: 10px; color: var(--muted);
+    text-transform: uppercase; letter-spacing: 0.1em; padding-top: 2px;
+  }
+  .ins-meta dd { margin: 0; color: var(--text); }
+  .ins-meta dd.mono { font-family: var(--mono); font-size: 11px; color: var(--text-2); }
+  .chip {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 1px 7px; font-family: var(--mono); font-size: 10px;
+    border: 1px solid currentColor; border-radius: 3px;
+    text-transform: uppercase; letter-spacing: 0.08em;
+  }
+  .chip .swatch { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: currentColor; margin-right: 2px; }
+
+  .actions {
+    padding: 14px 16px;
+    display: grid; grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    border-bottom: 1px solid var(--line-soft);
+  }
+  .actions .btn { width: 100%; text-align: left; padding: 8px 10px; display: flex; align-items: center; gap: 6px; }
+  .actions .btn .kbd {
+    margin-left: auto;
+    font-family: var(--mono); font-size: 10px; color: var(--muted);
+    padding: 1px 5px; border: 1px solid var(--line); border-radius: 3px;
+  }
+
+  .env-strip { padding: 14px 16px; flex: 1; min-height: 0; overflow-y: auto; }
+  .env-strip .lbl { font-family: var(--mono); font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.12em; margin-bottom: 10px; }
+  .env-row {
+    display: grid; grid-template-columns: 58px 1fr auto;
+    gap: 10px; align-items: center;
+    padding: 6px 0;
+    border-bottom: 1px dashed var(--line-soft);
+    font-size: 12px;
+  }
+  .env-row:last-child { border: none; }
+  .env-row .t { font-family: var(--mono); font-size: 10px; color: var(--muted); }
+  .env-row .k { color: var(--text-2); }
+  .env-row .k em { font-style: italic; color: var(--muted); }
+  .env-row .tag {
+    font-family: var(--mono); font-size: 9px; padding: 1px 5px;
+    border: 1px solid currentColor; border-radius: 3px;
+    text-transform: uppercase; letter-spacing: 0.08em;
+    color: var(--muted);
+  }
+  .env-row .tag.focus { color: var(--accent-2); }
+  .env-row .tag.shot { color: var(--accent); }
+  .env-row .tag.note { color: var(--seg-3); }
+
+  .builder-foot {
+    padding: 14px 16px;
+    border-top: 1px solid var(--line);
+    background: var(--bg-2);
+    display: flex; gap: 8px;
+    align-items: center;
+    justify-content: flex-end;
+  }
+  .builder-foot .left { margin-right: auto; color: var(--muted); font-size: 12px; }
+  .builder-foot .left b { color: var(--text); font-weight: 500; }
+
+  .legend {
+    margin-top: 18px;
+    display: flex; flex-wrap: wrap; gap: 18px;
+    color: var(--muted); font-family: var(--mono); font-size: 11px;
+  }
+  .legend .lg { display: flex; align-items: center; gap: 6px; }
+  .legend .sw { display: inline-block; width: 22px; height: 12px; border-radius: 2px; }
+  .legend .sw.dash { border-left: 1.5px dashed var(--text-2); width: 0; height: 14px; }
+
+  /* tiny captions under each sketch */
+  .caption {
+    margin-top: 14px;
+    color: var(--text-2); font-size: 13px; line-height: 1.55;
+    max-width: 880px;
+  }
+  .caption code {
+    font-family: var(--mono); font-size: 12px;
+    background: var(--surface); border: 1px solid var(--line); border-radius: 3px; padding: 1px 6px;
+    color: var(--text);
+  }
+  .caption b { color: var(--text); font-weight: 500; }
+</style>
+</head>
+<body>
+
+<div class="doc-head">
+  <h1>sensorium<span class="dot">.</span> viewer 草图 <span style="color: var(--muted)">v2</span></h1>
+  <span class="sub">三视图：采集 · 报告 · 段编辑</span>
+  <nav>
+    <a href="#capture">① capture</a>
+    <a href="#reports">② reports</a>
+    <a href="#builder">③ builder</a>
+  </nav>
+</div>
+
+
+<!-- ════════════════════════════════════════════════════════════════════
+     ① CAPTURE VIEW  — current timeline, untouched
+     ════════════════════════════════════════════════════════════════════ -->
+<section class="view" id="capture">
+  <header>
+    <span class="ix">01</span>
+    <h2>采集视图 · capture</h2>
+    <span class="note">当前 viewer 的样子保留：原始 envelope 流，**没有段语义**。</span>
+  </header>
+
+  <div class="frame">
+    <!-- top bar -->
+    <div class="topbar">
+      <div class="brand">
+        <div class="mark"></div>
+        <div class="name">sensorium</div>
+        <div class="badge live">capture</div>
+      </div>
+      <div class="tabs">
+        <button class="on">capture</button>
+        <button>reports</button>
+      </div>
+      <div class="spacer"></div>
+      <span class="mono" style="font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em;">limit</span>
+      <select class="select"><option>500</option></select>
+      <button class="btn">reload</button>
+      <span class="mono" style="font-size: 10px; color: var(--faint);">14:18:42</span>
+      <div class="divider-v"></div>
+      <div class="readout">
+        <div class="small">2026/05/20</div>
+        <div class="big">14:55:08</div>
+      </div>
+      <div class="divider-v"></div>
+      <div class="zoom">
+        <button class="btn">−</button>
+        <div class="px">1.20 px/s</div>
+        <button class="btn">+</button>
+        <button class="btn">fit</button>
+        <button class="btn">center</button>
+      </div>
+    </div>
+
+    <!-- stage -->
+    <div class="stage">
+      <div class="sources">
+        <div class="sources-h">sources</div>
+        <div class="src">
+          <div class="l">screenshot</div>
+          <div class="s">monitor · full</div>
+          <div class="c">2,140 captures</div>
+        </div>
+        <div class="src">
+          <div class="l">active window</div>
+          <div class="s">focus identity</div>
+          <div class="c">528 captures</div>
+        </div>
+        <div class="src">
+          <div class="l">quickcapture</div>
+          <div class="s">hotkey · clip</div>
+          <div class="c">7 captures</div>
+        </div>
+      </div>
+
+      <div class="canvas">
+        <!-- ruler -->
+        <div class="ruler">
+          <!-- major ticks every ~120px in real app; here we space evenly across the canvas -->
+          <div class="tick" style="left: 8%; top: 30px; height: 18px;"></div>
+          <div class="tick" style="left: 22%; top: 30px; height: 18px;"></div>
+          <div class="tick" style="left: 36%; top: 30px; height: 18px;"></div>
+          <div class="tick" style="left: 50%; top: 30px; height: 18px;"></div>
+          <div class="tick" style="left: 64%; top: 30px; height: 18px;"></div>
+          <div class="tick" style="left: 78%; top: 30px; height: 18px;"></div>
+          <div class="tick" style="left: 92%; top: 30px; height: 18px;"></div>
+          <!-- minor -->
+          <div class="tick minor" style="left: 11%; top: 40px; height: 8px;"></div>
+          <div class="tick minor" style="left: 14%; top: 40px; height: 8px;"></div>
+          <div class="tick minor" style="left: 17%; top: 40px; height: 8px;"></div>
+          <div class="tick minor" style="left: 25%; top: 40px; height: 8px;"></div>
+          <div class="tick minor" style="left: 28%; top: 40px; height: 8px;"></div>
+          <div class="tick minor" style="left: 31%; top: 40px; height: 8px;"></div>
+          <div class="tick minor" style="left: 39%; top: 40px; height: 8px;"></div>
+          <div class="tick minor" style="left: 42%; top: 40px; height: 8px;"></div>
+          <div class="tick minor" style="left: 53%; top: 40px; height: 8px;"></div>
+          <div class="tick minor" style="left: 56%; top: 40px; height: 8px;"></div>
+          <div class="tick minor" style="left: 67%; top: 40px; height: 8px;"></div>
+          <div class="tick minor" style="left: 70%; top: 40px; height: 8px;"></div>
+          <div class="tick minor" style="left: 81%; top: 40px; height: 8px;"></div>
+          <div class="tick minor" style="left: 84%; top: 40px; height: 8px;"></div>
+          <!-- labels -->
+          <div class="label" style="left: 8%; top: 8px;">2026/05/20  10:00</div>
+          <div class="label" style="left: 22%; top: 8px;">2026/05/20  11:00</div>
+          <div class="label noon" style="left: 36%; top: 8px;">2026/05/20  12:00</div>
+          <div class="label" style="left: 50%; top: 8px;">2026/05/20  13:00</div>
+          <div class="label" style="left: 64%; top: 8px;">2026/05/20  14:00</div>
+          <div class="label" style="left: 78%; top: 8px;">2026/05/20  15:00</div>
+          <div class="label" style="left: 92%; top: 8px;">2026/05/20  16:00</div>
+
+          <div class="playhead" style="left: 67%;"></div>
+          <div class="playhead-pill" style="left: 67%;">14:55:08</div>
+        </div>
+
+        <!-- screenshot row -->
+        <div class="row">
+          <div class="thumb code"    style="left:  3%; width: 120px;"><div class="bar b2"></div><div class="bar b3"></div><div class="bar b4"></div><div class="tickmark"></div></div>
+          <div class="thumb code"    style="left: 11%; width: 120px;"><div class="bar b2"></div><div class="bar b3"></div><div class="bar b4"></div><div class="tickmark"></div></div>
+          <div class="thumb code"    style="left: 19%; width: 120px;"><div class="bar b2"></div><div class="bar b3"></div><div class="bar b4"></div><div class="tickmark"></div><div class="stackbadge">+3</div></div>
+          <div class="thumb term"    style="left: 27%; width: 120px;"><div class="bar b2"></div><div class="bar b3"></div><div class="bar b4"></div><div class="tickmark"></div></div>
+          <div class="thumb term"    style="left: 35%; width: 120px;"><div class="bar b2"></div><div class="bar b3"></div><div class="bar b4"></div><div class="tickmark"></div><div class="stackbadge">+1</div></div>
+          <div class="thumb browser" style="left: 50%; width: 120px;"><div class="bar b2"></div><div class="bar b3"></div><div class="bar b4"></div><div class="tickmark"></div></div>
+          <div class="thumb browser" style="left: 58%; width: 120px;"><div class="bar b2"></div><div class="bar b3"></div><div class="bar b4"></div><div class="tickmark"></div></div>
+          <div class="thumb code"    style="left: 70%; width: 120px;"><div class="bar b2"></div><div class="bar b3"></div><div class="bar b4"></div><div class="tickmark"></div></div>
+          <div class="thumb code"    style="left: 78%; width: 120px;"><div class="bar b2"></div><div class="bar b3"></div><div class="bar b4"></div><div class="tickmark"></div></div>
+          <div class="thumb chat"    style="left: 88%; width: 120px;"><div class="bar b2"></div><div class="bar b3"></div><div class="bar b4"></div><div class="tickmark"></div></div>
+        </div>
+
+        <!-- active window row -->
+        <div class="row compact">
+          <div class="thumb code"    style="left:  4%; top: 12px; width: 80px; height: 60px;"></div>
+          <div class="thumb code"    style="left: 14%; top: 12px; width: 80px; height: 60px;"></div>
+          <div class="thumb term"    style="left: 28%; top: 12px; width: 80px; height: 60px;"></div>
+          <div class="thumb browser" style="left: 48%; top: 12px; width: 80px; height: 60px;"></div>
+          <div class="thumb code"    style="left: 72%; top: 12px; width: 80px; height: 60px;"></div>
+          <div class="thumb chat"    style="left: 88%; top: 12px; width: 80px; height: 60px;"></div>
+        </div>
+
+        <!-- quickcapture row -->
+        <div class="row compact">
+          <div class="thumb"        style="left: 18%; top: 12px; width: 80px; height: 60px; background: var(--surface);"></div>
+          <div class="thumb"        style="left: 44%; top: 12px; width: 80px; height: 60px; background: var(--surface);"></div>
+          <div class="thumb"        style="left: 76%; top: 12px; width: 80px; height: 60px; background: var(--surface);"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- hint strip -->
+    <div class="hints">
+      <span class="hint"><span class="k">drag</span> pan timeline</span>
+      <span class="hint"><span class="k">scroll</span> zoom (cursor-anchored)</span>
+      <span class="hint"><span class="k">⇧ scroll</span> pan horizontally</span>
+      <span class="hint"><span class="k">click ruler</span> set playhead</span>
+      <span class="hint"><span class="k">click thumb</span> open inspector</span>
+      <span style="flex:1"></span>
+      <span class="mono" style="color: var(--faint);">session · 2026-05-20 · 30:00</span>
+    </div>
+  </div>
+
+  <div class="caption">
+    <b>没动现有 viewer</b>。这一页就是你已经实现的样子：纯 envelope 流，缩略图集群 + fan-on-hover + inspector。
+    顶栏多加了 <code>capture · reports</code> 两个 tab 做导航；reload / limit / zoom / playhead 保留。
+  </div>
+</section>
+
+
+<!-- ════════════════════════════════════════════════════════════════════
+     ② REPORTS VIEW — list + range picker
+     ════════════════════════════════════════════════════════════════════ -->
+<section class="view" id="reports">
+  <header>
+    <span class="ix">02</span>
+    <h2>报告视图 · reports</h2>
+    <span class="note">已生成的报告列表 + 「选一段时间新建报告」入口。</span>
+  </header>
+
+  <div class="frame">
+    <div class="topbar">
+      <div class="brand">
+        <div class="mark"></div>
+        <div class="name">sensorium</div>
+        <div class="badge live">reports</div>
+      </div>
+      <div class="tabs">
+        <button>capture</button>
+        <button class="on">reports</button>
+      </div>
+      <div class="spacer"></div>
+      <span class="mono" style="font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em;">filter</span>
+      <select class="select"><option>all</option></select>
+      <button class="btn">↻ refresh stale</button>
+      <button class="btn primary">＋ new report</button>
+    </div>
+
+    <!-- mini range strip: shows today, with selected brush -->
+    <div class="rep-mini">
+      <h4>2026-05-20 · scrub a range to start a new report</h4>
+      <div class="track-mini">
+        <!-- preview segments behind brush -->
+        <div class="mini-seg" style="color: var(--seg-2); left:  1%; width: 11%;"></div>
+        <div class="mini-seg" style="color: var(--seg-1); left: 12%; width: 12%;"></div>
+        <div class="mini-seg" style="color: var(--seg-3); left: 24%; width:  6%;"></div>
+        <div class="mini-seg" style="color: var(--seg-5); left: 35%; width: 11%;"></div>
+        <div class="mini-seg" style="color: var(--seg-2); left: 46%; width:  9%;"></div>
+        <div class="mini-seg" style="color: var(--seg-6); left: 55%; width:  5%;"></div>
+        <div class="mini-seg" style="color: var(--seg-2); left: 60%; width:  9%;"></div>
+        <div class="mini-seg" style="color: var(--seg-4); left: 75%; width: 10%;"></div>
+        <div class="mini-seg" style="color: var(--seg-5); left: 85%; width:  7%;"></div>
+
+        <!-- brush selection -->
+        <div class="brush" style="left: 35%; width: 25%;">
+          <div class="brush-tip">14:55 → 18:24  ·  3h 29m  ·  5 segments</div>
+          <div class="brush-handle l"></div>
+          <div class="brush-handle r"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- list + side panel -->
+    <div class="reports-wrap">
+      <div class="reports-list">
+
+        <div class="rep">
+          <div class="when">
+            <div class="d">2026-05-19</div>
+            <div class="r">09:00 → 18:00</div>
+            <div class="r" style="margin-top:6px; color: var(--faint);">9h · 6 seg</div>
+          </div>
+          <div>
+            <div class="title">A morning of segmenter rewriting, then a long firefox tail</div>
+            <div class="blurb">Core process-store schema took the morning; lunch break visible as idle gap. Afternoon was firefox research with two quickcaptures attached to the same block.</div>
+            <div class="tags">
+              <span class="tag" style="color: var(--seg-2);">vscode</span>
+              <span class="tag" style="color: var(--seg-3);">firefox</span>
+              <span class="tag" style="color: var(--seg-1);">terminal</span>
+            </div>
+          </div>
+          <div class="right">
+            <span>opus · 2k tok</span>
+            <span>r/19a3</span>
+          </div>
+        </div>
+
+        <div class="rep">
+          <div class="when">
+            <div class="d">2026-05-18</div>
+            <div class="r">full day</div>
+            <div class="r" style="margin-top:6px; color: var(--faint);">12h · 9 seg</div>
+          </div>
+          <div>
+            <div class="title">process sqlite store, end to end</div>
+            <div class="blurb">Schema, ingest cursor, segmenter v0 wired. Two suspended segments after editing — report no longer reflects current segments.</div>
+            <div class="tags">
+              <span class="tag" style="color: var(--seg-2);">vscode</span>
+              <span class="tag" style="color: var(--seg-1);">terminal</span>
+              <span class="tag" style="color: var(--seg-5);">notes</span>
+            </div>
+          </div>
+          <div class="right">
+            <span class="tag stale">stale</span>
+            <span>r/18d7</span>
+          </div>
+        </div>
+
+        <div class="rep">
+          <div class="when">
+            <div class="d">2026-05-15</div>
+            <div class="r">19:00 → 23:30</div>
+            <div class="r" style="margin-top:6px; color: var(--faint);">4.5h · 3 seg</div>
+          </div>
+          <div>
+            <div class="title">evening · capture-signal notes</div>
+            <div class="blurb">Mostly reading + zotero. Three quickcaptures attached to the same block. User merged two consecutive vscode segments.</div>
+            <div class="tags">
+              <span class="tag" style="color: var(--seg-4);">zotero</span>
+              <span class="tag" style="color: var(--seg-2);">vscode</span>
+            </div>
+          </div>
+          <div class="right">
+            <span>opus · 1.4k tok</span>
+            <span>r/15ea</span>
+          </div>
+        </div>
+
+        <div class="rep">
+          <div class="when">
+            <div class="d">2026-05-13</div>
+            <div class="r">14:00 → 16:30</div>
+            <div class="r" style="margin-top:6px; color: var(--faint);">2.5h · 2 seg</div>
+          </div>
+          <div>
+            <div class="title">focus filtering + min-hold heuristic, paired session</div>
+            <div class="blurb">Discord-paired with @guan; merged the two pairing segments into one labeled block.</div>
+            <div class="tags">
+              <span class="tag" style="color: var(--seg-4);">discord</span>
+              <span class="tag" style="color: var(--seg-2);">vscode</span>
+            </div>
+          </div>
+          <div class="right">
+            <span>opus · 1.1k tok</span>
+            <span>r/13c2</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="reports-side">
+        <h3>New report</h3>
+        <div class="desc">
+          Picked range from the strip above. Confirm or adjust the range, then enter the segment editor.
+        </div>
+
+        <label>range start</label>
+        <input value="2026-05-20  14:55:08" />
+
+        <label>range end</label>
+        <input value="2026-05-20  18:24:00" />
+
+        <label>note (optional, becomes report seed)</label>
+        <textarea rows="3" placeholder="e.g. 'afternoon push on viewer UI'"></textarea>
+
+        <div class="cta">
+          <button class="btn ghost" style="flex: 1;">cancel</button>
+          <button class="btn primary" style="flex: 2;">edit segments →</button>
+        </div>
+
+        <div style="margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--line-soft); color: var(--muted); font-size: 11px; line-height: 1.6;">
+          <b style="color: var(--text-2);">Tip.</b> 选段后会进入编辑页 (③)，你可以在里面拆 / 合 / 改名 / suspend，确认后再触发 reporter。
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="caption">
+    顶部一条 <b>当日 mini timeline</b> 就是 brush 范围选择器：拖出一段，右侧侧栏立刻填好起止时间，点 <code>edit segments →</code> 进入 ③。
+    <br>列表里 stale 报告（被引用的段被 suspend 过）单独标红。每一行的 tag 用对应段配色，扫一眼就知道这天主要在干什么。
+  </div>
+</section>
+
+
+<!-- ════════════════════════════════════════════════════════════════════
+     ③ SEGMENT BUILDER — editable segments overlaid on timeline
+     ════════════════════════════════════════════════════════════════════ -->
+<section class="view" id="builder">
+  <header>
+    <span class="ix">03</span>
+    <h2>段编辑视图 · builder</h2>
+    <span class="note">虚线 = 段边界 (拖动 = move-boundary)。背景色块 = 段身份。完成后 → generate report。</span>
+  </header>
+
+  <div class="frame">
+    <!-- top bar -->
+    <div class="topbar">
+      <div class="brand">
+        <div class="mark"></div>
+        <div class="name">sensorium</div>
+        <div class="badge live">builder</div>
+      </div>
+      <div class="tabs">
+        <button>capture</button>
+        <button>reports</button>
+        <button class="on">edit segments</button>
+      </div>
+      <div class="spacer"></div>
+      <button class="btn ghost">← back</button>
+      <div class="divider-v"></div>
+      <button class="btn">↻ rerun segmenter on range</button>
+      <button class="btn">show suspended</button>
+      <div class="divider-v"></div>
+      <div class="zoom">
+        <button class="btn">−</button>
+        <div class="px">2.40 px/s</div>
+        <button class="btn">+</button>
+        <button class="btn">fit range</button>
+      </div>
+    </div>
+
+    <!-- step indicator -->
+    <div class="builder-bar">
+      <div class="step done"><span class="n">✓</span> 1 · pick range</div>
+      <span class="arrow">›</span>
+      <div class="step on"><span class="n">2</span> 2 · edit segments</div>
+      <span class="arrow">›</span>
+      <div class="step"><span class="n">3</span> 3 · generate report</div>
+
+      <div class="range-readout">
+        range <span class="accent">14:55:08 → 18:24:00</span>  ·  3h 29m  ·  <b style="color: var(--text);">5 segments</b>
+      </div>
+    </div>
+
+    <!-- body: timeline + side -->
+    <div class="builder-body">
+
+      <!-- timeline column -->
+      <div style="display: flex; flex-direction: column; min-width: 0;">
+
+        <div class="stage tall" style="flex: 1;">
+          <div class="sources">
+            <div class="sources-h">sources</div>
+            <div class="src">
+              <div class="l">screenshot</div>
+              <div class="s">monitor</div>
+              <div class="c">312 captures</div>
+            </div>
+            <div class="src">
+              <div class="l">active window</div>
+              <div class="s">focus identity</div>
+              <div class="c">88 captures</div>
+            </div>
+            <div class="src">
+              <div class="l">quickcapture</div>
+              <div class="s">notes / clips</div>
+              <div class="c">2 captures</div>
+            </div>
+          </div>
+
+          <div class="canvas">
+            <!-- ruler -->
+            <div class="ruler">
+              <div class="tick" style="left: 4%; top: 30px; height: 18px;"></div>
+              <div class="tick" style="left: 20%; top: 30px; height: 18px;"></div>
+              <div class="tick" style="left: 36%; top: 30px; height: 18px;"></div>
+              <div class="tick" style="left: 52%; top: 30px; height: 18px;"></div>
+              <div class="tick" style="left: 68%; top: 30px; height: 18px;"></div>
+              <div class="tick" style="left: 84%; top: 30px; height: 18px;"></div>
+              <div class="tick minor" style="left: 8%; top: 40px; height: 8px;"></div>
+              <div class="tick minor" style="left: 12%; top: 40px; height: 8px;"></div>
+              <div class="tick minor" style="left: 16%; top: 40px; height: 8px;"></div>
+              <div class="tick minor" style="left: 24%; top: 40px; height: 8px;"></div>
+              <div class="tick minor" style="left: 28%; top: 40px; height: 8px;"></div>
+              <div class="tick minor" style="left: 32%; top: 40px; height: 8px;"></div>
+              <div class="tick minor" style="left: 40%; top: 40px; height: 8px;"></div>
+              <div class="tick minor" style="left: 44%; top: 40px; height: 8px;"></div>
+              <div class="tick minor" style="left: 48%; top: 40px; height: 8px;"></div>
+              <div class="tick minor" style="left: 56%; top: 40px; height: 8px;"></div>
+              <div class="tick minor" style="left: 60%; top: 40px; height: 8px;"></div>
+              <div class="tick minor" style="left: 64%; top: 40px; height: 8px;"></div>
+              <div class="tick minor" style="left: 72%; top: 40px; height: 8px;"></div>
+              <div class="tick minor" style="left: 76%; top: 40px; height: 8px;"></div>
+              <div class="tick minor" style="left: 80%; top: 40px; height: 8px;"></div>
+              <div class="tick minor" style="left: 88%; top: 40px; height: 8px;"></div>
+              <div class="tick minor" style="left: 92%; top: 40px; height: 8px;"></div>
+              <div class="label" style="left:  4%; top: 8px;">2026/05/20  15:00</div>
+              <div class="label" style="left: 20%; top: 8px;">2026/05/20  15:30</div>
+              <div class="label" style="left: 36%; top: 8px;">2026/05/20  16:00</div>
+              <div class="label" style="left: 52%; top: 8px;">2026/05/20  16:30</div>
+              <div class="label" style="left: 68%; top: 8px;">2026/05/20  17:00</div>
+              <div class="label" style="left: 84%; top: 8px;">2026/05/20  17:30</div>
+            </div>
+
+            <!--
+              ── SEGMENT OVERLAY ───────────────────────────────────────────
+              positions are % of the range 14:55 → 18:24 (~3h29m, 209 minutes).
+              seg breakdown:
+                14:55 → 16:18  :: vscode · viewer ui   (auto, SELECTED) →   0% →  40%
+                16:20 → 17:02  :: figma                (auto)            41% →  60%
+                17:05 → 18:24  :: vscode · process api (user-merged)     61% → 100%
+              plus an interior suspended slice 17:30→17:50 inside the user-merged block
+            -->
+            <div class="seg-layer">
+              <!-- segment 1: selected -->
+              <div class="seg-fill selected" style="color: var(--seg-2); left:  0%; width: 40%;"></div>
+              <!-- session boundary at start (always solid) -->
+              <div class="seg-bound session" style="color: var(--seg-2); left: 0%;"></div>
+              <div class="seg-label selected" style="color: var(--seg-2); left: 8px;">
+                <span class="origin"></span><span class="id">#7b</span><span class="txt">vscode · viewer ui</span>
+              </div>
+
+              <!-- dashed boundary between #7b and #7c -->
+              <div class="seg-bound" style="color: var(--seg-2); left: 40%;"></div>
+
+              <!-- tiny idle gap 16:18 → 16:20 visually unmarked (no fill) -->
+              <div class="seg-bound" style="color: var(--seg-6); left: 41%;"></div>
+
+              <!-- segment 2: figma -->
+              <div class="seg-fill" style="color: var(--seg-6); left: 41%; width: 19%;"></div>
+              <div class="seg-label" style="color: var(--seg-6); left: calc(41% + 8px);">
+                <span class="origin"></span><span class="id">#7c</span><span class="txt">figma</span>
+              </div>
+
+              <!-- dashed boundary 17:02 → 17:05 (gap) -->
+              <div class="seg-bound" style="color: var(--seg-6); left: 60%;"></div>
+              <div class="seg-bound" style="color: var(--seg-3); left: 61%;"></div>
+
+              <!-- segment 3: user-merged vscode -->
+              <div class="seg-fill" style="color: var(--seg-3); left: 61%; width: 39%;"></div>
+              <div class="seg-label" style="color: var(--seg-3); left: calc(61% + 8px);">
+                <span class="origin user"></span><span class="id">#7d</span><span class="txt">vscode · process api</span>
+              </div>
+
+              <!-- suspended inner slice 17:30 → 17:50 inside #7d, shown as dashed cut + faint hatch -->
+              <div class="seg-fill suspended" style="left: 78%; width: 10%;"></div>
+              <div class="seg-bound" style="color: var(--seg-sus); left: 78%;"></div>
+              <div class="seg-bound" style="color: var(--seg-sus); left: 88%;"></div>
+              <div class="seg-label suspended" style="left: calc(78% + 8px); top: 26px;">
+                <span class="origin"></span><span class="id">#7d.a</span><span class="txt">obs · stream</span>
+              </div>
+
+              <!-- end of range -->
+              <div class="seg-bound session" style="color: var(--seg-3); left: 100%;"></div>
+            </div>
+
+            <!-- screenshot row -->
+            <div class="row">
+              <div class="thumb code"    style="left:  2%; width: 110px; top: 24px;"><div class="bar b2"></div><div class="bar b3"></div><div class="bar b4"></div></div>
+              <div class="thumb code"    style="left: 10%; width: 110px; top: 24px;"><div class="bar b2"></div><div class="bar b3"></div><div class="bar b4"></div><div class="stackbadge">+4</div></div>
+              <div class="thumb code"    style="left: 22%; width: 110px; top: 24px;"><div class="bar b2"></div><div class="bar b3"></div><div class="bar b4"></div></div>
+              <div class="thumb code"    style="left: 32%; width: 110px; top: 24px;"><div class="bar b2"></div><div class="bar b3"></div><div class="bar b4"></div></div>
+              <div class="thumb chat"    style="left: 44%; width: 110px; top: 24px;"><div class="bar b2"></div><div class="bar b3"></div><div class="bar b4"></div></div>
+              <div class="thumb chat"    style="left: 52%; width: 110px; top: 24px;"><div class="bar b2"></div><div class="bar b3"></div><div class="bar b4"></div></div>
+              <div class="thumb code"    style="left: 64%; width: 110px; top: 24px;"><div class="bar b2"></div><div class="bar b3"></div><div class="bar b4"></div></div>
+              <div class="thumb code"    style="left: 72%; width: 110px; top: 24px;"><div class="bar b2"></div><div class="bar b3"></div><div class="bar b4"></div><div class="stackbadge">+2</div></div>
+              <div class="thumb code"    style="left: 90%; width: 110px; top: 24px;"><div class="bar b2"></div><div class="bar b3"></div><div class="bar b4"></div></div>
+            </div>
+
+            <!-- active window row -->
+            <div class="row compact">
+              <div class="thumb code"    style="left:  3%; top: 14px; width: 70px; height: 56px;"></div>
+              <div class="thumb code"    style="left: 14%; top: 14px; width: 70px; height: 56px;"></div>
+              <div class="thumb code"    style="left: 28%; top: 14px; width: 70px; height: 56px;"></div>
+              <div class="thumb chat"    style="left: 45%; top: 14px; width: 70px; height: 56px;"></div>
+              <div class="thumb chat"    style="left: 54%; top: 14px; width: 70px; height: 56px;"></div>
+              <div class="thumb code"    style="left: 64%; top: 14px; width: 70px; height: 56px;"></div>
+              <div class="thumb code"    style="left: 72%; top: 14px; width: 70px; height: 56px;"></div>
+              <div class="thumb code"    style="left: 92%; top: 14px; width: 70px; height: 56px;"></div>
+            </div>
+
+            <!-- quickcapture row -->
+            <div class="row compact">
+              <div class="thumb" style="left: 16%; top: 14px; width: 70px; height: 56px; background: var(--surface);"></div>
+              <div class="thumb" style="left: 70%; top: 14px; width: 70px; height: 56px; background: var(--surface);"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- footer with primary action -->
+        <div class="builder-foot">
+          <div class="left">
+            <b>5 segments</b> in range &nbsp;·&nbsp; 1 user-edited &nbsp;·&nbsp; 1 suspended &nbsp;·&nbsp; <span style="color: var(--accent-2);">no unsaved edits</span>
+          </div>
+          <button class="btn ghost">save edits & exit</button>
+          <button class="btn primary">generate report →</button>
+        </div>
+      </div>
+
+      <!-- side: segment inspector -->
+      <aside class="builder-side">
+        <header>
+          <div class="sm">selected segment</div>
+          <h3>vscode · viewer ui</h3>
+          <div class="meta">#7b  ·  14:55:08 → 16:18:42  ·  1h 23m</div>
+        </header>
+
+        <dl class="ins-meta">
+          <dt>origin</dt>     <dd><span class="chip" style="color: var(--seg-2);"><span class="swatch"></span>auto · v0</span></dd>
+          <dt>app</dt>        <dd class="mono">Code.exe</dd>
+          <dt>title hint</dt> <dd class="mono">ui-sketch.html — sensorium</dd>
+          <dt>envelopes</dt>  <dd class="mono">312  ·  288 focus / 22 shot / 2 note</dd>
+          <dt>cause</dt>      <dd class="mono">focus → vscode</dd>
+        </dl>
+
+        <div class="actions">
+          <button class="btn">⌖ split at playhead   <span class="kbd">S</span></button>
+          <button class="btn">⊞ merge with…        <span class="kbd">M</span></button>
+          <button class="btn">⟷ move boundary      <span class="kbd">B</span></button>
+          <button class="btn">✎ relabel…           <span class="kbd">R</span></button>
+          <button class="btn danger" style="grid-column: span 2;">⊘ suspend segment      <span class="kbd">X</span></button>
+        </div>
+
+        <div class="env-strip">
+          <div class="lbl">envelopes (last 5)</div>
+
+          <div class="env-row">
+            <span class="t">14:55:08</span>
+            <span class="k"><em>focus →</em> code.exe</span>
+            <span class="tag focus">focus</span>
+          </div>
+          <div class="env-row">
+            <span class="t">15:02:41</span>
+            <span class="k">screenshot · monitor 1</span>
+            <span class="tag shot">shot</span>
+          </div>
+          <div class="env-row">
+            <span class="t">15:18:03</span>
+            <span class="k">note · <em>"timeline lane heights?"</em></span>
+            <span class="tag note">note</span>
+          </div>
+          <div class="env-row">
+            <span class="t">15:47:22</span>
+            <span class="k">screenshot · window pixels</span>
+            <span class="tag shot">shot</span>
+          </div>
+          <div class="env-row">
+            <span class="t">16:11:09</span>
+            <span class="k"><em>focus →</em> firefox.exe (1.2s, ignored)</span>
+            <span class="tag focus">focus</span>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <!-- hint strip -->
+    <div class="hints">
+      <span class="hint"><span class="k">drag boundary</span> move-boundary</span>
+      <span class="hint"><span class="k">alt-click</span> split at point</span>
+      <span class="hint"><span class="k">⇧ click</span> multi-select → merge</span>
+      <span class="hint"><span class="k">double-click label</span> relabel</span>
+      <span class="hint"><span class="k">del</span> suspend</span>
+      <span style="flex:1"></span>
+      <span class="mono" style="color: var(--faint);">single writer · all edits via sensoriumd</span>
+    </div>
+  </div>
+
+  <div class="legend">
+    <span class="lg"><span class="sw dash"></span> dashed boundary = soft edit point (drag-able)</span>
+    <span class="lg"><span class="sw" style="border-left: 2px solid var(--seg-2);"></span> solid boundary = session / hard cut</span>
+    <span class="lg"><span class="sw" style="background: color-mix(in oklch, var(--seg-2) 26%, transparent);"></span> selected segment</span>
+    <span class="lg"><span class="sw" style="background: color-mix(in oklch, var(--seg-3) 14%, transparent);"></span> user-edited (hollow origin dot)</span>
+    <span class="lg"><span class="sw" style="background: repeating-linear-gradient(45deg, transparent 0 4px, var(--seg-sus) 4px 5px);"></span> suspended (hidden by default)</span>
+  </div>
+
+  <div class="caption">
+    <b>段的可视化收敛到两个元素</b>：贯穿所有 track 的<b>垂直虚线</b>就是段边界（拖它 = move-boundary），它们之间填一层 <b>14%–26% 透明的色块</b>（被选中时加重到 26% 并加顶 / 底亮线）。
+    色块在缩略图<b>底层</b>，不挡 thumbnail。每段左上角一个 chip（编号 + 名字 + origin 小圆点：实心=auto / 空心=user）。
+    <br>所有写操作都在<b>右栏 inspector</b>，CLI / viewer / 未来的 Tauri shell 都走同一组 HTTP API；timeline 上的拖拽手势只是这些 API 的 sugar。
+    完成编辑后 → <code>generate report</code> 调 <code>POST /api/reports</code>，跳回 ② 高亮新报告。
+  </div>
+</section>
+
+
+</body>
+</html>
