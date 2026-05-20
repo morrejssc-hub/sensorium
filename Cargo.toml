@@ -24,7 +24,7 @@ required-features = ["viewer"]
 [features]
 default = ["source-screenshot", "source-quickcapture", "source-active-window", "viewer"]
 source-screenshot = ["dep:xcap", "dep:image", "dep:webp"]
-source-quickcapture = ["dep:xcap", "dep:image", "dep:webp", "dep:axum"]
+source-quickcapture = ["dep:xcap", "dep:image", "dep:webp", "dep:axum", "dep:base64"]
 source-active-window = ["dep:xcap"]
 # `sink-fs` is always compiled — it has no extra deps and is the local-loop
 # default. Sink features only gate sinks that pull non-trivial deps.
@@ -57,6 +57,7 @@ webp = { version = "0.3", optional = true }
 rust-s3 = { version = "0.37", default-features = false, features = ["tokio-rustls-tls"], optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
 axum = { version = "0.7", optional = true }
+base64 = { version = "0.22", optional = true }
 tower-http = { version = "0.6", features = ["fs"], optional = true }
 
 [dev-dependencies]

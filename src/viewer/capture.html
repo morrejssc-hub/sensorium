@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Sensorium · quickcapture</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: oklch(0.18 0.02 250);
+    --bg-2: oklch(0.22 0.02 250);
+    --line: oklch(0.35 0.02 250);
+    --text: oklch(0.95 0.01 250);
+    --text-2: oklch(0.72 0.02 250);
+    --muted: oklch(0.55 0.02 250);
+    --accent: oklch(0.78 0.13 90);
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: var(--bg); color: var(--text);
+    font-family: ui-sans-serif, system-ui, sans-serif;
+  }
+  body {
+    display: flex; flex-direction: column;
+    padding: 14px; gap: 10px;
+    user-select: none;
+  }
+  #preview {
+    flex: 1; min-height: 120px;
+    border: 1px solid var(--line); border-radius: 6px;
+    background: var(--bg-2);
+    display: flex; align-items: center; justify-content: center;
+    overflow: hidden; position: relative;
+  }
+  #preview img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+  #preview .placeholder {
+    color: var(--muted); font-size: 13px; padding: 16px; text-align: center;
+    font-family: ui-monospace, monospace;
+  }
+  textarea {
+    width: 100%; min-height: 64px; resize: vertical;
+    background: var(--bg-2); color: var(--text);
+    border: 1px solid var(--line); border-radius: 6px;
+    padding: 8px 10px; font-size: 13px;
+    font-family: ui-monospace, monospace;
+    outline: none;
+    user-select: text;
+  }
+  textarea:focus { border-color: var(--accent); }
+  .row {
+    display: flex; align-items: center; gap: 10px;
+    font-size: 11px; color: var(--text-2);
+  }
+  .row .hint {
+    flex: 1; color: var(--muted);
+    font-family: ui-monospace, monospace;
+  }
+  .row label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+  .err {
+    color: oklch(0.7 0.18 25); font-size: 12px;
+    font-family: ui-monospace, monospace;
+    min-height: 14px;
+  }
+</style>
+</head>
+<body>
+  <div id="preview"><div class="placeholder">…</div></div>
+  <textarea id="note" placeholder="note (optional) — Enter to send · Shift+Enter newline · Esc cancel" autofocus></textarea>
+  <div class="err" id="err"></div>
+  <div class="row">
+    <label><input type="checkbox" id="include" checked /> include image</label>
+    <span class="hint" id="mode">…</span>
+  </div>
+<script>
+  const { invoke } = window.__TAURI__.core;
+  const previewEl = document.getElementById('preview');
+  const noteEl = document.getElementById('note');
+  const includeEl = document.getElementById('include');
+  const modeEl = document.getElementById('mode');
+  const errEl = document.getElementById('err');
+  let pending = { image_b64: null, mime: null };
+
+  function renderMode() {
+    if (!includeEl.checked) {
+      modeEl.textContent = 'note only';
+    } else if (pending.image_b64) {
+      modeEl.textContent = `clipboard image (${pending.mime})`;
+    } else {
+      modeEl.textContent = 'no clipboard image — daemon will capture full screen';
+    }
+  }
+
+  async function init() {
+    try {
+      pending = await invoke('capture_get_pending');
+    } catch (e) {
+      pending = { image_b64: null, mime: null };
+    }
+    previewEl.innerHTML = '';
+    if (pending.image_b64) {
+      const img = new Image();
+      img.src = `data:${pending.mime};base64,${pending.image_b64}`;
+      previewEl.appendChild(img);
+    } else {
+      const ph = document.createElement('div');
+      ph.className = 'placeholder';
+      ph.textContent = '(no image in clipboard — full-screen will be captured)';
+      previewEl.appendChild(ph);
+    }
+    renderMode();
+    noteEl.focus();
+  }
+
+  async function submit() {
+    errEl.textContent = '';
+    const note = noteEl.value;
+    const includeImage = includeEl.checked;
+    if (!includeImage && !note.trim()) {
+      errEl.textContent = 'nothing to send (image off and note empty)';
+      return;
+    }
+    try {
+      await invoke('capture_submit', { note, includeImage });
+      noteEl.value = '';
+    } catch (e) {
+      errEl.textContent = String(e);
+    }
+  }
+
+  async function cancel() {
+    noteEl.value = '';
+    try { await invoke('capture_cancel'); } catch (e) {}
+  }
+
+  includeEl.addEventListener('change', renderMode);
+  noteEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); }
+    else if (e.key === 'Escape') { e.preventDefault(); cancel(); }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && document.activeElement !== noteEl) { e.preventDefault(); cancel(); }
+  });
+
+  // Re-init when the popup is re-shown for a new hotkey press. The Rust side
+  // calls `window.refreshCapture()` via webview eval after `show()` because
+  // 'focus' is not reliably delivered to hidden→shown windows on every OS.
+  window.refreshCapture = init;
+  window.addEventListener('focus', init);
+  init();
+</script>
+</body>
+</html>

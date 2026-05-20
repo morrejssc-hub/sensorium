@@ -1,9 +1,15 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default permissions for the Sensorium viewer window",
-  "windows": ["main"],
+  "description": "Default permissions for the Sensorium viewer + quickcapture windows",
+  "windows": ["main", "capture"],
   "permissions": [
-    "core:default"
+    "core:default",
+    "core:window:allow-hide",
+    "core:window:allow-show",
+    "core:window:allow-close",
+    "core:window:allow-set-focus",
+    "global-shortcut:default",
+    "clipboard-manager:default"
   ]
 }

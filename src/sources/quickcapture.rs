@@ -7,9 +7,17 @@
 //! The control endpoint (a small HTTP server bound to `127.0.0.1`) is spawned
 //! by the source itself. Hotkey ownership lives in the GUI process; this
 //! daemon just receives `POST /capture` with a JSON body of the form
-//! `{"shot": bool?, "note": string?}` — at least one of the two must be set
-//! (i.e. `shot=true` or a non-empty `note`). Combining both attaches the note
-//! to each emitted shot envelope.
+//! `{"shot": bool?, "note": string?, "image": {"data": "<base64>", "mime":
+//! "image/png|webp|..."}?}`.
+//!
+//! Validation: at least one of `shot=true`, non-empty `note`, or `image` must
+//! be present. `shot` and `image` are mutually exclusive (both = the GUI is
+//! confused — return 400). If `image` is supplied the daemon writes those
+//! bytes verbatim into the blob store and emits a single `quickcapture.shot`
+//! envelope tagged `source_hint = "clipboard"`; no per-monitor capture is
+//! taken. If `shot=true` the daemon captures each monitor itself, same as
+//! before. `note` (when present) is attached to whichever shot envelopes are
+//! emitted, or emitted alone as `quickcapture.note`.
 
 use std::sync::Arc;
 
@@ -17,10 +25,11 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{DefaultBodyLimit, State},
     http::StatusCode,
     routing::post,
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
@@ -65,14 +74,37 @@ impl Default for QuickCaptureConfig {
 
 #[derive(Debug, Clone)]
 enum Trigger {
-    Shot { note: Option<String> },
-    Note { text: String },
+    Shot {
+        note: Option<String>,
+    },
+    Note {
+        text: String,
+    },
+    /// Pre-captured image bytes (e.g. the user's clipboard). The daemon
+    /// stores them as-is — no transcoding — and emits a single shot envelope.
+    ClipboardShot {
+        bytes: Vec<u8>,
+        mime: String,
+        note: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
 struct ShotPayload {
     #[serde(flatten)]
     frame: FramePayload,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+}
+
+/// Payload for shots that came from the GUI's clipboard rather than a
+/// daemon-side monitor capture. No `monitor` field — we don't know which
+/// display the user grabbed from.
+#[derive(Debug, Clone, Serialize)]
+struct ClipboardShotPayload {
+    /// Always `"clipboard"` for now; future origins (file drop, paste from
+    /// another app's API) would set a different hint.
+    source_hint: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     note: Option<String>,
 }
@@ -119,8 +151,14 @@ impl Source for QuickCaptureSource {
         tokio::spawn(async move {
             info!(bind = %cfg.bind, "quickcapture source: starting");
 
+            // The capture endpoint accepts base64-encoded clipboard images,
+            // which can easily exceed axum's 2 MB default body cap once a
+            // full HiDPI screenshot is encoded. 32 MB is enough headroom for
+            // ~24 MB raw PNG payloads after base64 inflation (~33%); GUIs
+            // that need more should transcode to WebP client-side.
             let router = Router::new()
                 .route("/capture", post(post_capture))
+                .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
                 .with_state(Arc::new(tx.clone()));
 
             let server_cancel = cancel.clone();
@@ -180,6 +218,19 @@ async fn handle_trigger(
             out.write(built).await?;
             Ok(())
         }
+        Trigger::ClipboardShot { bytes, mime, note } => {
+            let blob = blobs.put(bytes, &mime).await?;
+            let payload = ClipboardShotPayload {
+                source_hint: "clipboard",
+                note,
+            };
+            let built = Envelope::builder("quickcapture", "quickcapture.shot")
+                .occurred_at(Utc::now())
+                .payload(&payload)?
+                .blob(blob);
+            out.write(built).await?;
+            Ok(())
+        }
         Trigger::Shot { note } => {
             let now = Utc::now();
             let frames: Vec<CapturedFrame> =
@@ -221,6 +272,16 @@ struct CaptureRequest {
     shot: Option<bool>,
     #[serde(default)]
     note: Option<String>,
+    #[serde(default)]
+    image: Option<CaptureImage>,
+}
+
+#[derive(Deserialize)]
+struct CaptureImage {
+    /// Base64-encoded image bytes (standard alphabet, padding optional).
+    data: String,
+    /// MIME type of the encoded bytes; written verbatim into the blob ref.
+    mime: String,
 }
 
 #[derive(Serialize)]
@@ -228,10 +289,11 @@ struct Accepted {
     ok: bool,
 }
 
-/// Unified trigger endpoint. Accepts `{shot?: bool, note?: string}`; at
-/// least one of `shot=true` or a non-empty `note` must be present. If both
-/// are set, the note is attached to each emitted shot envelope rather than
-/// emitted as a standalone `quickcapture.note`.
+/// Unified trigger endpoint. Accepts `{shot?, note?, image?}`; at least one
+/// of `shot=true`, non-empty `note`, or `image` must be present. `shot` and
+/// `image` are mutually exclusive — both set is a client bug, return 400.
+/// When `note` accompanies a shot or clipboard image it rides along inside
+/// the resulting envelope instead of being emitted as a standalone note.
 async fn post_capture(
     State(tx): State<Arc<mpsc::Sender<Trigger>>>,
     body: Option<Json<CaptureRequest>>,
@@ -243,15 +305,35 @@ async fn post_capture(
         if t.is_empty() { None } else { Some(t.to_string()) }
     });
 
-    let trigger = match (want_shot, note) {
-        (false, None) => {
+    if want_shot && req.image.is_some() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "`shot=true` and `image` are mutually exclusive".into(),
+        ));
+    }
+
+    let trigger = match (want_shot, req.image, note) {
+        (false, None, None) => {
             return Err((
                 StatusCode::BAD_REQUEST,
-                "at least one of `shot=true` or non-empty `note` is required".into(),
+                "at least one of `shot=true`, `image`, or non-empty `note` is required".into(),
             ));
         }
-        (true, note) => Trigger::Shot { note },
-        (false, Some(text)) => Trigger::Note { text },
+        (true, _, note) => Trigger::Shot { note },
+        (false, Some(img), note) => {
+            let bytes = B64
+                .decode(img.data.as_bytes())
+                .map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid base64 image: {e}")))?;
+            if bytes.is_empty() {
+                return Err((StatusCode::BAD_REQUEST, "image bytes are empty".into()));
+            }
+            let mime = img.mime.trim().to_string();
+            if mime.is_empty() {
+                return Err((StatusCode::BAD_REQUEST, "image.mime must be non-empty".into()));
+            }
+            Trigger::ClipboardShot { bytes, mime, note }
+        }
+        (false, None, Some(text)) => Trigger::Note { text },
     };
 
     tx.send(trigger)

@@ -10,7 +10,7 @@
     "beforeBuildCommand": null
   },
   "app": {
-    "withGlobalTauri": false,
+    "withGlobalTauri": true,
     "windows": [],
     "security": {
       "csp": null,
