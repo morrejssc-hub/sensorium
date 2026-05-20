@@ -1,3 +1,6 @@
+[workspace]
+members = [".", "tauri-viewer"]
+
 [package]
 name = "sensorium"
 version = "0.1.0"

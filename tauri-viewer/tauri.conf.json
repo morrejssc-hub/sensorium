@@ -1,0 +1,30 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Sensorium Viewer",
+  "version": "0.1.0",
+  "identifier": "uno.guan810.sensorium.viewer",
+  "build": {
+    "frontendDist": "../src/viewer",
+    "devUrl": null,
+    "beforeDevCommand": null,
+    "beforeBuildCommand": null
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [],
+    "security": {
+      "csp": null,
+      "dangerousDisableAssetCspModification": true
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["deb", "appimage", "msi", "nsis", "dmg"],
+    "icon": [
+      "icons/icon.png"
+    ],
+    "category": "Utility",
+    "shortDescription": "Sensorium fs-sink viewer",
+    "longDescription": "Desktop shell around the local Sensorium viewer."
+  }
+}

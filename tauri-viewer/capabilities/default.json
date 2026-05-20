@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default permissions for the Sensorium viewer window",
+  "windows": ["main"],
+  "permissions": [
+    "core:default"
+  ]
+}

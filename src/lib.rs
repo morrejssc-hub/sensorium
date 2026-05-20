@@ -2,6 +2,8 @@ pub mod config;
 pub mod core;
 pub mod sinks;
 pub mod sources;
+#[cfg(feature = "viewer")]
+pub mod viewer;
 
 pub use crate::core::blob::{BlobRef, BlobStore};
 pub use crate::core::envelope::Envelope;
