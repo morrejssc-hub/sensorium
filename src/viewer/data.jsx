@@ -48,6 +48,7 @@ function buildTracks(items) {
   const monitorMap = new Map(); // name -> { id, label, sub, shots: [] }
   const shotsForLatestImg = []; // ascending ts → used to back-fill active-window thumbnails
   const active = [];
+  const quick = []; // quickcapture (shot + note)
   let minTs = Infinity;
   let maxTs = -Infinity;
 
@@ -60,7 +61,9 @@ function buildTracks(items) {
     const blob = env.blobs && env.blobs[0];
     const monitor = env.payload && env.payload.monitor;
 
-    if (monitor && blob) {
+    // Route by source: only `screenshot` envelopes populate monitor lanes,
+    // even though `quickcapture.shot` also carries a monitor in its payload.
+    if (env.source === "screenshot" && monitor && blob) {
       const name = monitor.name || "monitor";
       const x = monitor.x ?? 0;
       const y = monitor.y ?? 0;
@@ -119,6 +122,55 @@ function buildTracks(items) {
           occurredAt: env.occurred_at,
           laneLabel: "active window",
           monitorId: win.monitor_id ?? null,
+        },
+      });
+    } else if (env.source === "quickcapture" && env.kind === "quickcapture.shot") {
+      const appKey = "quickcapture";
+      ensureApp(appKey, "quickcapture");
+      const note = env.payload && typeof env.payload.note === "string" ? env.payload.note : null;
+      const mon = monitor || {};
+      const monLabel = mon.name ? ` · ${mon.name}` : "";
+      quick.push({
+        id: env.event_id,
+        ts,
+        app: appKey,
+        title: note ? `shot${monLabel} — ${note}` : `shot${monLabel}`,
+        imgSrc: blob ? `/blobs/${blob.path}` : undefined,
+        note,
+        meta: {
+          source: env.source,
+          kind: env.kind,
+          host: env.host,
+          sessionId: env.session_id,
+          monitor: mon,
+          blobPath: blob ? blob.path : undefined,
+          blobSize: blob ? blob.size : undefined,
+          blobMime: blob ? blob.mime : undefined,
+          eventId: env.event_id,
+          occurredAt: env.occurred_at,
+          laneLabel: "quickcapture",
+          note,
+        },
+      });
+    } else if (env.source === "quickcapture" && env.kind === "quickcapture.note") {
+      const appKey = "quickcapture";
+      ensureApp(appKey, "quickcapture");
+      const text = (env.payload && env.payload.text) || "";
+      quick.push({
+        id: env.event_id,
+        ts,
+        app: appKey,
+        title: "note",
+        note: text,
+        meta: {
+          source: env.source,
+          kind: env.kind,
+          host: env.host,
+          sessionId: env.session_id,
+          eventId: env.event_id,
+          occurredAt: env.occurred_at,
+          laneLabel: "quickcapture",
+          note: text,
         },
       });
     } else if (env.kind === "active_window.lost") {
@@ -185,6 +237,14 @@ function buildTracks(items) {
       label: "active window",
       sub: "frontmost",
       shots: activeDedup,
+    });
+  }
+  if (quick.length) {
+    tracks.push({
+      id: "quickcapture",
+      label: "quickcapture",
+      sub: "shots & notes",
+      shots: quick,
     });
   }
 

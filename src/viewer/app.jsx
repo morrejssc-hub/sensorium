@@ -272,6 +272,7 @@ const Inspector = ({ shot, cluster, onClose, onPick }) => {
         }}>
           <Meta label="lane" value={shot.meta?.laneLabel || "—"} />
           <Meta label="captured" value={`${fmtDate(shot.ts)} ${fmtClock(shot.ts)}`} mono />
+          {shot.meta?.note && <Meta label="note" value={shot.meta.note} />}
           <Meta label="app" value={shot.meta?.window?.app_name || app.label} />
           {shot.meta?.host && <Meta label="host" value={shot.meta.host} mono />}
           {shot.meta?.kind && <Meta label="kind" value={shot.meta.kind} mono />}

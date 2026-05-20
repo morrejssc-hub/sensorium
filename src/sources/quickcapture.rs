@@ -6,7 +6,10 @@
 //!
 //! The control endpoint (a small HTTP server bound to `127.0.0.1`) is spawned
 //! by the source itself. Hotkey ownership lives in the GUI process; this
-//! daemon just receives `POST /shot` / `POST /note`.
+//! daemon just receives `POST /capture` with a JSON body of the form
+//! `{"shot": bool?, "note": string?}` — at least one of the two must be set
+//! (i.e. `shot=true` or a non-empty `note`). Combining both attaches the note
+//! to each emitted shot envelope.
 
 use std::sync::Arc;
 
@@ -117,8 +120,7 @@ impl Source for QuickCaptureSource {
             info!(bind = %cfg.bind, "quickcapture source: starting");
 
             let router = Router::new()
-                .route("/shot", post(post_shot))
-                .route("/note", post(post_note))
+                .route("/capture", post(post_capture))
                 .with_state(Arc::new(tx.clone()));
 
             let server_cancel = cancel.clone();
@@ -214,14 +216,11 @@ async fn handle_trigger(
 // ---- HTTP handlers ------------------------------------------------------
 
 #[derive(Deserialize, Default)]
-struct ShotRequest {
+struct CaptureRequest {
+    #[serde(default)]
+    shot: Option<bool>,
     #[serde(default)]
     note: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct NoteRequest {
-    text: String,
 }
 
 #[derive(Serialize)]
@@ -229,25 +228,33 @@ struct Accepted {
     ok: bool,
 }
 
-async fn post_shot(
+/// Unified trigger endpoint. Accepts `{shot?: bool, note?: string}`; at
+/// least one of `shot=true` or a non-empty `note` must be present. If both
+/// are set, the note is attached to each emitted shot envelope rather than
+/// emitted as a standalone `quickcapture.note`.
+async fn post_capture(
     State(tx): State<Arc<mpsc::Sender<Trigger>>>,
-    body: Option<Json<ShotRequest>>,
+    body: Option<Json<CaptureRequest>>,
 ) -> Result<(StatusCode, Json<Accepted>), (StatusCode, String)> {
     let req = body.map(|Json(r)| r).unwrap_or_default();
-    tx.send(Trigger::Shot { note: req.note })
-        .await
-        .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, "quickcapture source not running".into()))?;
-    Ok((StatusCode::ACCEPTED, Json(Accepted { ok: true })))
-}
+    let want_shot = req.shot.unwrap_or(false);
+    let note = req.note.and_then(|s| {
+        let t = s.trim();
+        if t.is_empty() { None } else { Some(t.to_string()) }
+    });
 
-async fn post_note(
-    State(tx): State<Arc<mpsc::Sender<Trigger>>>,
-    Json(req): Json<NoteRequest>,
-) -> Result<(StatusCode, Json<Accepted>), (StatusCode, String)> {
-    if req.text.trim().is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "text must be non-empty".into()));
-    }
-    tx.send(Trigger::Note { text: req.text })
+    let trigger = match (want_shot, note) {
+        (false, None) => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "at least one of `shot=true` or non-empty `note` is required".into(),
+            ));
+        }
+        (true, note) => Trigger::Shot { note },
+        (false, Some(text)) => Trigger::Note { text },
+    };
+
+    tx.send(trigger)
         .await
         .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, "quickcapture source not running".into()))?;
     Ok((StatusCode::ACCEPTED, Json(Accepted { ok: true })))

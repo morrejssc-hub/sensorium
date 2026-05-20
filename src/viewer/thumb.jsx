@@ -52,6 +52,32 @@ const Thumb = ({ shot, w = 168, h = 102, dimmed = false, compact = false }) => {
             background: bg,
           }}
         />
+      ) : shot.note ? (
+        // Text-only tile (quickcapture.note, or shot envelope with note but
+        // missing blob). Paper-ish card with the body text clipped to the tile.
+        <div
+          style={{
+            width: "100%",
+            height: "100%",
+            padding: "10px 12px 22px",
+            boxSizing: "border-box",
+            background: `linear-gradient(180deg, oklch(0.96 0.02 ${app.hue}), oklch(0.90 0.03 ${app.hue}))`,
+            color: `oklch(0.22 0.03 ${app.hue})`,
+            fontFamily: "var(--mono)",
+            fontSize: 11,
+            lineHeight: 1.35,
+            letterSpacing: "-0.01em",
+            whiteSpace: "pre-wrap",
+            wordBreak: "break-word",
+            overflow: "hidden",
+            // Fade the bottom so long notes look truncated rather than chopped.
+            maskImage: "linear-gradient(180deg, #000 70%, transparent)",
+            WebkitMaskImage: "linear-gradient(180deg, #000 70%, transparent)",
+          }}
+          title={shot.note}
+        >
+          {shot.note}
+        </div>
       ) : (
       <svg viewBox={`0 0 ${w} ${h}`} width={w} height={h} style={{ display: "block" }}>
         {/* chrome bar */}
