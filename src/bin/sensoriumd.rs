@@ -6,7 +6,11 @@ use anyhow::{Context, Result};
 use sensorium::config::{Config, EnvelopeConfig};
 use sensorium::core::uploader::UploaderConfig;
 use sensorium::{BlobStore, DynSink, Spool, Uploader};
-#[cfg(any(feature = "source-screenshot", feature = "source-quickcapture"))]
+#[cfg(any(
+    feature = "source-screenshot",
+    feature = "source-quickcapture",
+    feature = "source-active-window"
+))]
 use sensorium::core::source::{Source, SourceIdentity, SpoolWriter};
 use tokio::signal;
 use tokio::task::JoinHandle;
@@ -71,14 +75,20 @@ async fn main() -> Result<()> {
 
     info!("sensoriumd up");
 
-    // Graceful shutdown on Ctrl-C / SIGTERM
-    shutdown_signal().await;
-    info!("shutdown signal received");
+    // Exit on Ctrl-C / SIGTERM, or if any task cancels the global token
+    // (sources do this when they hit an unrecoverable error such as a
+    // persistently failing spool).
+    tokio::select! {
+        _ = shutdown_signal() => info!("shutdown signal received"),
+        _ = cancel.cancelled() => warn!("shutdown triggered by task cancellation"),
+    }
     cancel.cancel();
 
     for h in handles {
-        if let Err(e) = h.await {
-            warn!(error = %e, "task join error");
+        match h.await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => warn!(error = %e, "task exited with error"),
+            Err(e) => warn!(error = %e, "task join error"),
         }
     }
     info!("sensoriumd stopped");
@@ -192,10 +202,32 @@ async fn build_and_run_sources(
         }
     }
 
+    #[cfg(feature = "source-active-window")]
+    if let Some(t) = &_cfg.sources.active_window {
+        if t.enabled {
+            let source =
+                sensorium::sources::active_window::ActiveWindowSource::new(t.inner.clone());
+            spawn_source(
+                Box::new(source),
+                &_spool,
+                _host,
+                _session_id,
+                _sink_ids.clone(),
+                _cancel.clone(),
+                &mut handles,
+            )
+            .await?;
+        }
+    }
+
     Ok(handles)
 }
 
-#[cfg(any(feature = "source-screenshot", feature = "source-quickcapture"))]
+#[cfg(any(
+    feature = "source-screenshot",
+    feature = "source-quickcapture",
+    feature = "source-active-window"
+))]
 async fn spawn_source(
     source: Box<dyn Source>,
     spool: &Spool,

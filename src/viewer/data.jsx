@@ -46,6 +46,7 @@ function buildTracks(items) {
   const sorted = [...items].sort((a, b) => a.occurred_at.localeCompare(b.occurred_at));
 
   const monitorMap = new Map(); // name -> { id, label, sub, shots: [] }
+  const shotsForLatestImg = []; // ascending ts → used to back-fill active-window thumbnails
   const active = [];
   let minTs = Infinity;
   let maxTs = -Infinity;
@@ -58,7 +59,6 @@ function buildTracks(items) {
 
     const blob = env.blobs && env.blobs[0];
     const monitor = env.payload && env.payload.monitor;
-    const win = env.payload && env.payload.active_window;
 
     if (monitor && blob) {
       const name = monitor.name || "monitor";
@@ -76,19 +76,19 @@ function buildTracks(items) {
           shots: [],
         });
       }
+      const imgSrc = `/blobs/${blob.path}`;
       monitorMap.get(key).shots.push({
         id: env.event_id,
         ts,
         app: appKey,
         title: name,
-        imgSrc: `/blobs/${blob.path}`,
+        imgSrc,
         meta: {
           source: env.source,
           kind: env.kind,
           host: env.host,
           sessionId: env.session_id,
           monitor,
-          window: win || null,
           blobPath: blob.path,
           blobSize: blob.size,
           blobMime: blob.mime,
@@ -97,9 +97,11 @@ function buildTracks(items) {
           laneLabel: `${name} @ ${x},${y}`,
         },
       });
+      shotsForLatestImg.push({ ts, monitorId: monitor.id, imgSrc });
     }
 
-    if (win) {
+    if (env.kind === "active_window.changed" && env.payload && env.payload.window) {
+      const win = env.payload.window;
       const appName = win.app_name || "unknown";
       ensureApp(appName, appName);
       active.push({
@@ -113,13 +115,46 @@ function buildTracks(items) {
           host: env.host,
           sessionId: env.session_id,
           window: win,
-          monitor: monitor || null,
+          eventId: env.event_id,
+          occurredAt: env.occurred_at,
+          laneLabel: "active window",
+          monitorId: win.monitor_id ?? null,
+        },
+      });
+    } else if (env.kind === "active_window.lost") {
+      active.push({
+        id: `${env.event_id}:lost`,
+        ts,
+        app: "unknown",
+        title: "(no focus)",
+        meta: {
+          source: env.source,
+          kind: env.kind,
+          host: env.host,
+          sessionId: env.session_id,
           eventId: env.event_id,
           occurredAt: env.occurred_at,
           laneLabel: "active window",
         },
       });
     }
+  }
+
+  // Back-fill each active-window entry with the nearest preceding screenshot
+  // on the same monitor (or any monitor as a fallback), so the lane shows real
+  // pixels instead of a placeholder thumbnail. Shots are already in ascending ts.
+  const lastShotByMonitor = new Map();
+  let lastShotAny = null;
+  let shotCursor = 0;
+  for (const a of active) {
+    while (shotCursor < shotsForLatestImg.length && shotsForLatestImg[shotCursor].ts <= a.ts) {
+      const s = shotsForLatestImg[shotCursor++];
+      lastShotByMonitor.set(s.monitorId, s);
+      lastShotAny = s;
+    }
+    const preferred = a.meta.monitorId != null ? lastShotByMonitor.get(a.meta.monitorId) : null;
+    const pick = preferred || lastShotAny;
+    if (pick) a.imgSrc = pick.imgSrc;
   }
 
   // Collapse consecutive identical active-window entries (same app + title) to keep the lane readable.

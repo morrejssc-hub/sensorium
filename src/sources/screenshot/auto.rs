@@ -15,7 +15,7 @@ use tracing::{debug, error, info};
 use crate::core::blob::BlobStore;
 use crate::core::envelope::Envelope;
 use crate::core::source::{Source, SpoolWriter};
-use crate::sources::screenshot::capture::{self, ActiveWindow, CapturedFrame, FramePayload};
+use crate::sources::screenshot::capture::{self, CapturedFrame, FramePayload};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ScreenshotConfig {
@@ -59,7 +59,6 @@ impl Default for ScreenshotConfig {
 struct MonitorState {
     last_dhash: Option<u64>,
     last_time: Option<DateTime<Utc>>,
-    last_window_sig: Option<(u32, String)>,
 }
 
 impl MonitorState {
@@ -67,7 +66,6 @@ impl MonitorState {
         Self {
             last_dhash: None,
             last_time: None,
-            last_window_sig: None,
         }
     }
 }
@@ -155,7 +153,7 @@ async fn capture_tick(
 
     let webp_quality = cfg.webp_quality;
     for frame in frames {
-        if should_skip(&states, frame.monitor.id, &frame.image, frame.active_window.as_ref(), cfg) {
+        if should_skip(&states, frame.monitor.id, &frame.image, cfg) {
             debug!(monitor = frame.monitor.id, "screenshot source: skip unchanged");
             continue;
         }
@@ -166,10 +164,7 @@ async fn capture_tick(
                 .map_err(|e| anyhow::anyhow!(e))??;
 
         let blob = blobs.put(webp_bytes, "image/webp").await?;
-        let payload = FramePayload {
-            monitor: frame.monitor,
-            active_window: frame.active_window,
-        };
+        let payload = FramePayload { monitor: frame.monitor };
         let built = Envelope::builder("screenshot", "screenshot.frame")
             .occurred_at(frame.captured_at)
             .payload(&payload)?
@@ -183,12 +178,10 @@ fn should_skip(
     states: &Mutex<HashMap<u32, MonitorState>>,
     monitor_id: u32,
     image: &DynamicImage,
-    active_window: Option<&ActiveWindow>,
     cfg: &ScreenshotConfig,
 ) -> bool {
     let now = Utc::now();
     let hash = capture::dhash(image);
-    let window_sig = active_window.map(|w| (w.id, w.title.clone()));
     let mut guard = states.lock().unwrap();
     let state = guard.entry(monitor_id).or_insert_with(MonitorState::new);
 
@@ -197,21 +190,18 @@ fn should_skip(
         if now - last_time > force {
             state.last_dhash = Some(hash);
             state.last_time = Some(now);
-            state.last_window_sig = window_sig;
             return false;
         }
         if now - last_time < TimeDelta::try_milliseconds(100).unwrap() {
             return true;
         }
     }
-    let window_changed = window_sig != state.last_window_sig;
     if let Some(last_hash) = state.last_dhash {
-        if !window_changed && capture::hamming_distance(hash, last_hash) < cfg.dhash_threshold {
+        if capture::hamming_distance(hash, last_hash) < cfg.dhash_threshold {
             return true;
         }
     }
     state.last_dhash = Some(hash);
     state.last_time = Some(now);
-    state.last_window_sig = window_sig;
     false
 }

@@ -197,10 +197,7 @@ async fn handle_trigger(
                         .map_err(|e| anyhow::anyhow!(e))??;
                 let blob = blobs.put(webp_bytes, "image/webp").await?;
                 let payload = ShotPayload {
-                    frame: FramePayload {
-                        monitor: frame.monitor,
-                        active_window: frame.active_window,
-                    },
+                    frame: FramePayload { monitor: frame.monitor },
                     note: note.clone(),
                 };
                 let built = Envelope::builder("quickcapture", "quickcapture.shot")

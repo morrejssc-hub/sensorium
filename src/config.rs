@@ -97,6 +97,10 @@ pub struct Sources {
     #[cfg(feature = "source-quickcapture")]
     #[serde(default)]
     pub quickcapture: Option<SourceToggle<crate::sources::quickcapture::QuickCaptureConfig>>,
+    #[cfg(feature = "source-active-window")]
+    #[serde(default)]
+    pub active_window:
+        Option<SourceToggle<crate::sources::active_window::ActiveWindowConfig>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

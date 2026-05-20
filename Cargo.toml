@@ -19,9 +19,10 @@ path = "src/bin/sensorium-view.rs"
 required-features = ["viewer"]
 
 [features]
-default = ["source-screenshot", "source-quickcapture", "viewer"]
+default = ["source-screenshot", "source-quickcapture", "source-active-window", "viewer"]
 source-screenshot = ["dep:xcap", "dep:image", "dep:webp"]
 source-quickcapture = ["dep:xcap", "dep:image", "dep:webp", "dep:axum"]
+source-active-window = ["dep:xcap"]
 # `sink-fs` is always compiled — it has no extra deps and is the local-loop
 # default. Sink features only gate sinks that pull non-trivial deps.
 sink-s3 = ["dep:rust-s3"]

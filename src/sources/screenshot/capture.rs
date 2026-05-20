@@ -10,7 +10,7 @@ use chrono::{DateTime, Utc};
 use image::{DynamicImage, imageops};
 use serde::Serialize;
 use webp::Encoder;
-use xcap::{Monitor, Window};
+use xcap::Monitor;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct MonitorMeta {
@@ -22,50 +22,25 @@ pub struct MonitorMeta {
     pub height: u32,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct ActiveWindow {
-    pub id: u32,
-    pub pid: Option<u32>,
-    pub app_name: String,
-    pub title: String,
-    pub x: i32,
-    pub y: i32,
-    pub width: u32,
-    pub height: u32,
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct FramePayload {
     pub monitor: MonitorMeta,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub active_window: Option<ActiveWindow>,
 }
 
 pub struct CapturedFrame {
     pub captured_at: DateTime<Utc>,
     pub monitor: MonitorMeta,
     pub image: DynamicImage,
-    pub active_window: Option<ActiveWindow>,
 }
 
-/// Enumerate monitors, capture each one, and attach the focused window metadata
-/// to whichever monitor currently hosts it. Runs `xcap` calls inline — call
+/// Enumerate monitors and capture each one. Runs `xcap` calls inline — call
 /// from a `spawn_blocking` context.
 pub fn capture_all_monitors(now: DateTime<Utc>) -> Result<Vec<CapturedFrame>> {
     let monitors = Monitor::all()?;
-    let active = active_window();
     let mut frames = Vec::new();
     for m in monitors {
-        let monitor_id = m.id().ok();
         match capture_one(&m, now) {
-            Ok(mut f) => {
-                if let (Some(mid), Some((win, win_monitor_id))) = (monitor_id, active.as_ref()) {
-                    if *win_monitor_id == Some(mid) {
-                        f.active_window = Some(win.clone());
-                    }
-                }
-                frames.push(f);
-            }
+            Ok(f) => frames.push(f),
             Err(e) => tracing::warn!(error = %e, "capture: monitor capture failed"),
         }
     }
@@ -87,31 +62,7 @@ fn capture_one(m: &Monitor, now: DateTime<Utc>) -> Result<CapturedFrame> {
         captured_at: now,
         monitor: meta,
         image: dynimg,
-        active_window: None,
     })
-}
-
-/// Returns (focused window metadata, the monitor id it sits on). `None` if no
-/// focused window is reported (common on Wayland or headless sessions).
-pub fn active_window() -> Option<(ActiveWindow, Option<u32>)> {
-    let windows = Window::all().ok()?;
-    for w in windows {
-        if w.is_focused().unwrap_or(false) {
-            let meta = ActiveWindow {
-                id: w.id().ok()?,
-                pid: w.pid().ok(),
-                app_name: w.app_name().unwrap_or_default(),
-                title: w.title().unwrap_or_default(),
-                x: w.x().unwrap_or(0),
-                y: w.y().unwrap_or(0),
-                width: w.width().unwrap_or(0),
-                height: w.height().unwrap_or(0),
-            };
-            let monitor_id = w.current_monitor().ok().and_then(|m| m.id().ok());
-            return Some((meta, monitor_id));
-        }
-    }
-    None
 }
 
 /// Encode an image as WebP. `quality >= 100.0` selects lossless.
