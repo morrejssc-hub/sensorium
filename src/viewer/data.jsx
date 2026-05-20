@@ -209,13 +209,9 @@ function buildTracks(items) {
     if (pick) a.imgSrc = pick.imgSrc;
   }
 
-  // Collapse consecutive identical active-window entries (same app + title) to keep the lane readable.
-  const activeDedup = [];
-  for (const a of active) {
-    const last = activeDedup[activeDedup.length - 1];
-    if (last && last.app === a.app && last.title === a.title) continue;
-    activeDedup.push(a);
-  }
+  // The source emits only on focus-identity changes (title/geometry churn is
+  // ignored upstream), so no extra dedup is needed here.
+  const activeDedup = active;
 
   const tracks = [];
   // Order lanes by physical position (top-to-bottom, then left-to-right) so the

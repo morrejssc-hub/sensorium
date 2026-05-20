@@ -17,7 +17,13 @@ use crate::sources::active_window::probe::{self, ActiveWindow};
 pub struct ActiveWindowConfig {
     /// How often (in milliseconds) to poll xcap for the focused window.
     /// Active-window probe is cheap — sub-second is fine — and the source
-    /// only writes an envelope when the focused window actually changes.
+    /// only emits an envelope when the focused window's *identity* changes
+    /// (window id / pid / app / monitor). Title and geometry differences
+    /// are deliberately ignored to avoid the firehose of browser-tab,
+    /// terminal-prompt, and TUI-spinner title churn: those signals belong
+    /// in dedicated plugins (browser extension, terminal log), not here.
+    /// The current title is still recorded inside the emitted envelope as
+    /// context — just not used to decide whether to emit.
     #[serde(default = "default_poll_ms")]
     pub poll_ms: u64,
 }
@@ -65,9 +71,15 @@ impl Source for ActiveWindowSource {
             let mut ticker = time::interval(Duration::from_millis(cfg.poll_ms.max(50)));
             ticker.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
 
-            // None = "haven't observed yet"; Some(None) = "observed, no window";
-            // Some(Some(w)) = "observed, this window was focused".
-            let mut last: Option<Option<ActiveWindow>> = None;
+            // Tracks the identity of the last *emitted* focused window so we
+            // can decide whether the next poll represents a real focus change.
+            // Outer `None` = "haven't observed yet" (so the very first poll
+            // always emits, even if focus is absent); inner `None` = "observed,
+            // no focused window"; inner `Some(...)` = identity of that window.
+            //
+            // Identity intentionally excludes `title` and geometry — see
+            // `ActiveWindowConfig::poll_ms` for the rationale.
+            let mut last_identity: Option<Option<FocusIdentity>> = None;
             // Consecutive emit failures. The polling loop will retry on the
             // next tick (the change isn't recorded into `last` until emit
             // succeeds), but a persistently failing spool is not something we
@@ -84,14 +96,15 @@ impl Source for ActiveWindowSource {
                     _ = ticker.tick() => {
                         match poll_once().await {
                             Ok(current) => {
-                                if last.as_ref() != Some(&current) {
+                                let curr_identity = current.as_ref().map(FocusIdentity::of);
+                                if last_identity.as_ref() != Some(&curr_identity) {
                                     match emit(&out, &current).await {
                                         Ok(()) => {
                                             debug!(
                                                 app = current.as_ref().map(|w| w.app_name.as_str()).unwrap_or("<none>"),
                                                 "active_window source: change emitted"
                                             );
-                                            last = Some(current);
+                                            last_identity = Some(curr_identity);
                                             emit_failures = 0;
                                         }
                                         Err(e) => {
@@ -129,6 +142,28 @@ impl Source for ActiveWindowSource {
 }
 
 const MAX_CONSECUTIVE_EMIT_FAILURES: u32 = 10;
+
+/// The slice of `ActiveWindow` state we treat as "this is the same focused
+/// window". Title, position, and size are excluded on purpose; see
+/// `ActiveWindowConfig::poll_ms` for why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FocusIdentity {
+    id: u32,
+    pid: Option<u32>,
+    app_name: String,
+    monitor_id: Option<u32>,
+}
+
+impl FocusIdentity {
+    fn of(w: &ActiveWindow) -> Self {
+        Self {
+            id: w.id,
+            pid: w.pid,
+            app_name: w.app_name.clone(),
+            monitor_id: w.monitor_id,
+        }
+    }
+}
 
 async fn poll_once() -> Result<Option<ActiveWindow>> {
     let res = tokio::task::spawn_blocking(probe::probe)
