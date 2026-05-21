@@ -14,7 +14,9 @@ use tracing::{debug, error, info};
 
 use crate::core::blob::BlobStore;
 use crate::core::envelope::Envelope;
+use crate::core::ocr::{NoOpOcr, Ocr};
 use crate::core::source::{Source, SpoolWriter};
+use crate::core::vlm::VlmRender;
 use crate::sources::screenshot::capture::{self, CapturedFrame, FramePayload};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -204,4 +206,53 @@ fn should_skip(
     state.last_dhash = Some(hash);
     state.last_time = Some(now);
     false
+}
+
+/// Render a `screenshot.frame` envelope into a VLM prompt snippet. Returns
+/// `None` for unrelated kinds.
+///
+/// Output shape: `Monitor <id> captured.\nOCR snippet: "<snippet>"` plus
+/// any image/webp blobs attached to the envelope. OCR text comes from
+/// [`NoOpOcr`] today (empty); when a real OCR backend is wired in the
+/// snippet starts carrying real text without touching the dispatcher.
+///
+/// Non-`screenshot.frame` envelopes return `None` even when the source is
+/// `"screenshot"` — that keeps the dispatcher from generating empty
+/// snippets for kinds we don't know how to render yet.
+pub fn render_for_vlm(env: &Envelope) -> Option<VlmRender> {
+    if env.source != "screenshot" || env.kind != "screenshot.frame" {
+        return None;
+    }
+
+    // Pull monitor id out of payload best-effort. If the payload is
+    // malformed (shouldn't happen in practice — sources always serialize a
+    // `FramePayload`) we still emit a useful snippet by falling back to
+    // `?`. The whole point of `render_for_vlm` is "best-effort string for
+    // the prompt", not "validate the envelope".
+    let monitor = env
+        .payload
+        .get("monitor")
+        .and_then(|m| m.get("id"))
+        .and_then(|v| v.as_u64())
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| "?".to_string());
+
+    // OCR: call the stub so the wiring is exercised. The first attached
+    // image/webp blob is the obvious input — we don't yet have a way to
+    // read blob bytes from inside a pure render function (the BlobStore
+    // would need to be plumbed in), so for now we pass an empty slice.
+    // `NoOpOcr` ignores its input anyway; the real OCR plumb-through is a
+    // dispatcher concern, not a foundation one.
+    let ocr_snippet = NoOpOcr.extract(&[]).unwrap_or_default();
+
+    let text = format!("Monitor {monitor} captured.\nOCR snippet: \"{ocr_snippet}\"");
+
+    let blobs: Vec<_> = env
+        .blob_refs
+        .iter()
+        .filter(|b| b.mime == "image/webp")
+        .cloned()
+        .collect();
+
+    Some(VlmRender { text, blobs })
 }

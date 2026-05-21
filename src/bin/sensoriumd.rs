@@ -114,15 +114,20 @@ async fn main() -> Result<()> {
     handles.extend(source_handles);
 
     // Start afk monitor (framework subsystem; not a Source — see docs/sources.md).
+    // The returned watch receiver is the live afk-state signal consumed by the
+    // VLM dispatcher (separate chunk). Until that lands we ignore it; binding
+    // to `_` would drop the receiver, which is harmless (the channel keeps
+    // running with zero subscribers), but a named-`_` binding documents intent.
     if cfg.afk.enabled {
-        let afk_handle = sensorium::afk::AfkMonitor::spawn(
+        let handle = sensorium::afk::AfkMonitor::spawn(
             spool.clone(),
             identity_host.clone(),
             session_id.clone(),
             cfg.afk.clone(),
             cancel.clone(),
         );
-        handles.push(afk_handle);
+        let _afk_state_rx = handle.state;
+        handles.push(handle.join);
         info!("afk monitor enabled");
     }
 

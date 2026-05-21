@@ -4,4 +4,4 @@ pub mod capture;
 mod auto;
 
 #[cfg(feature = "source-screenshot")]
-pub use auto::{ScreenshotConfig, ScreenshotSource};
+pub use auto::{ScreenshotConfig, ScreenshotSource, render_for_vlm};

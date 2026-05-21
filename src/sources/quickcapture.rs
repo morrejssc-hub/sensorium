@@ -40,6 +40,7 @@ use tracing::{error, info, warn};
 use crate::core::blob::BlobStore;
 use crate::core::envelope::Envelope;
 use crate::core::source::{Source, SpoolWriter};
+use crate::core::vlm::VlmRender;
 use crate::sources::screenshot::capture::{self, CapturedFrame, FramePayload};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -340,4 +341,41 @@ async fn post_capture(
         .await
         .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, "quickcapture source not running".into()))?;
     Ok((StatusCode::ACCEPTED, Json(Accepted { ok: true })))
+}
+
+/// Render a `quickcapture.*` envelope into a VLM prompt snippet. Both
+/// `quickcapture.shot` and `quickcapture.note` map into a single uniform
+/// snippet shape; downstream the model doesn't care which produced it.
+/// Unrelated kinds return `None`.
+///
+/// The `note` text is the most useful signal here — the user explicitly
+/// typed it. When absent (a bare hotkey screenshot) we still emit a
+/// snippet so the blobs aren't orphaned in the prompt.
+pub fn render_for_vlm(env: &Envelope) -> Option<VlmRender> {
+    if env.source != "quickcapture" {
+        return None;
+    }
+    let note = match env.kind.as_str() {
+        "quickcapture.note" => env
+            .payload
+            .get("text")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        "quickcapture.shot" => env
+            .payload
+            .get("note")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        _ => return None,
+    };
+    let text = match note {
+        Some(n) => format!("User note: {n}"),
+        None => "User note: (none)".to_string(),
+    };
+    let blobs = env.blob_refs.clone();
+    Some(VlmRender { text, blobs })
 }

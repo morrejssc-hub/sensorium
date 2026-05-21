@@ -114,3 +114,40 @@ idle_gap_ms = 300000
 # Continuous `afk` interval (ms) that triggers a hard segment boundary.
 # Default 5 minutes — matches docs/sources.md "Segmenter 怎么消费新结构".
 afk_hard_cut_ms = 300000
+
+# VLM dispatcher — see docs/vlm.md. Walks recently-spooled envelopes, batches
+# them into windows, and asks a vision-language model to describe what the
+# user is doing. Output is written back as `vlm.window.described` envelopes
+# (handled by the dispatcher chunk; the foundation here just wires config).
+#
+# `enabled = false` disables the dispatcher entirely; nothing else in the
+# pipeline depends on it.
+# [vlm]
+# enabled = true
+# endpoint = "http://localhost:8080/v1"
+# model = "qwen3-vl-7b-instruct"
+# api_key = ""                    # bearer token; usually empty for local backends
+# worker_count = 1                # llama.cpp = 1; vllm can be larger
+# request_timeout_ms = 120000
+# temperature = 0.2
+# max_tokens = 512
+
+# Window sizing — target one VLM call per `target_events` envelopes, but
+# clamped between `min_ms` and `max_ms`. `hard_max_events` is the absolute
+# cap (prevents a noisy burst from blowing up the prompt). `idle_gap_ms`
+# closes the open window when the source stream goes quiet.
+# [vlm.window]
+# min_ms = 30000
+# max_ms = 300000
+# target_events = 8
+# hard_max_events = 20
+# idle_gap_ms = 60000
+
+# Retry policy for the model HTTP call. After `max_attempts` consecutive
+# failures the dispatcher disables itself for the rest of the process
+# lifetime (fail-loud rather than spinning on a dead endpoint).
+# [vlm.retry]
+# max_attempts = 10
+# initial_backoff_ms = 1000
+# backoff_factor = 2.0
+# backoff_cap_ms = 512000

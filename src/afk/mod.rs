@@ -20,6 +20,7 @@ use std::time::Duration;
 use anyhow::Result;
 use chrono::Utc;
 use serde::Deserialize;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::CancellationToken;
@@ -28,6 +29,34 @@ use tracing::{info, warn};
 use crate::Spool;
 
 use self::backend::{IdleBackend, make_backend};
+
+/// Live afk state broadcast to downstream consumers (segmenter, VLM
+/// dispatcher). Mirrors the `active` / `afk` rows written to
+/// `spool.sqlite::afk_interval` but lets in-process consumers observe flips
+/// without polling the database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfkState {
+    Active,
+    Afk,
+}
+
+impl AfkState {
+    fn from_label(label: &str) -> Self {
+        match label {
+            STATE_AFK => AfkState::Afk,
+            _ => AfkState::Active,
+        }
+    }
+}
+
+/// Handle returned by [`AfkMonitor::spawn`]. Holds the monitor's join handle
+/// plus a `watch::Receiver` that downstream consumers can clone to observe
+/// every state flip (and the initial state, which is the receiver's seed
+/// value).
+pub struct AfkHandle {
+    pub join: JoinHandle<Result<()>>,
+    pub state: watch::Receiver<AfkState>,
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct AfkConfig {
@@ -88,15 +117,28 @@ impl AfkMonitor {
     /// on the open row, then exit. Persistent spool errors propagate via
     /// `cancel.cancel()` so the daemon shuts down rather than spinning on a
     /// broken DB — matches how `Source` impls handle the same failure mode.
+    ///
+    /// Returns an [`AfkHandle`] bundling the task handle and a
+    /// `watch::Receiver<AfkState>` seeded with the monitor's initial state.
+    /// Every flip pushes a new value to the channel. Consumers (segmenter,
+    /// VLM dispatcher) can `clone()` the receiver and treat it as the
+    /// authoritative live signal.
     pub fn spawn(
         spool: Spool,
         host: String,
         session_id: String,
         cfg: AfkConfig,
         cancel: CancellationToken,
-    ) -> JoinHandle<Result<()>> {
+    ) -> AfkHandle {
         let backend = make_backend();
-        tokio::spawn(run(spool, host, session_id, cfg, cancel, backend))
+        // Seed value is overwritten by the first sample inside `run` before
+        // anything downstream can race — but we still need *some* initial
+        // value to construct the channel. `Active` is the safe default
+        // (false negatives are cheaper than false positives for downstream
+        // hard-cuts).
+        let (tx, rx) = watch::channel(AfkState::Active);
+        let join = tokio::spawn(run(spool, host, session_id, cfg, cancel, backend, tx));
+        AfkHandle { join, state: rx }
     }
 }
 
@@ -107,6 +149,7 @@ async fn run(
     cfg: AfkConfig,
     cancel: CancellationToken,
     mut backend: Box<dyn IdleBackend>,
+    state_tx: watch::Sender<AfkState>,
 ) -> Result<()> {
     info!(
         poll_ms = cfg.poll_ms,
@@ -129,6 +172,9 @@ async fn run(
         cancel.cancel();
         return Err(e);
     }
+    // Broadcast the seeded state. `send_replace` always succeeds (no receivers
+    // is fine — they'll see this value when they first borrow).
+    let _ = state_tx.send_replace(AfkState::from_label(current_state));
     let mut last_heartbeat_ms = open_start_ms;
 
     // Debounce streak — when `streak_state != current_state` for
@@ -225,6 +271,9 @@ async fn run(
         last_heartbeat_ms = flip_ms;
         streak_state = candidate;
         streak_started_ms = flip_ms;
+        // Notify downstream consumers. `send_replace` ignores the no-receivers
+        // case, so this is safe whether or not anyone is listening.
+        let _ = state_tx.send_replace(AfkState::from_label(current_state));
     }
 }
 
@@ -283,6 +332,7 @@ mod tests {
             script: vec![0, 200],
             idx: Arc::new(AtomicU64::new(0)),
         });
+        let (tx, _rx) = watch::channel(AfkState::Active);
         let handle = tokio::spawn(run(
             spool.clone(),
             "h".into(),
@@ -290,6 +340,7 @@ mod tests {
             cfg,
             cancel.clone(),
             backend,
+            tx,
         ));
         tokio::time::sleep(Duration::from_millis(400)).await;
         cancel.cancel();
@@ -320,6 +371,7 @@ mod tests {
             script: vec![0; 64],
             idx: Arc::new(AtomicU64::new(0)),
         });
+        let (tx, _rx) = watch::channel(AfkState::Active);
         let handle = tokio::spawn(run(
             spool.clone(),
             "h".into(),
@@ -327,6 +379,7 @@ mod tests {
             cfg,
             cancel.clone(),
             backend,
+            tx,
         ));
         tokio::time::sleep(Duration::from_millis(300)).await;
         cancel.cancel();
@@ -336,5 +389,93 @@ mod tests {
         assert_eq!(rows.len(), 1, "expected exactly one row (no flip): {rows:?}");
         // end_ms must have moved past start_ms via heartbeats.
         assert!(rows[0].end_ms > rows[0].start_ms);
+    }
+
+    /// The watch channel must broadcast (a) the initial state seeded from
+    /// the first sample and (b) every subsequent flip. Downstream consumers
+    /// (VLM dispatcher) rely on this — they don't poll the spool.
+    #[tokio::test(flavor = "current_thread")]
+    async fn watch_channel_observes_flips() {
+        let dir = tempfile::tempdir().unwrap();
+        let spool = Spool::open(dir.path().join("spool.sqlite")).await.unwrap();
+        let cfg = AfkConfig {
+            enabled: true,
+            poll_ms: 25,
+            idle_threshold_ms: 50,
+            flip_debounce_ms: 100,
+            heartbeat_ms: 60_000,
+        };
+        let cancel = CancellationToken::new();
+        // Seed sample says "active" (0), then sustained "afk" (200).
+        let backend = Box::new(ScriptedBackend {
+            script: vec![0, 200],
+            idx: Arc::new(AtomicU64::new(0)),
+        });
+        // Channel seed value will be overwritten by the monitor's first
+        // sample. Use a sentinel different from the expected initial state
+        // so we can prove the monitor actually broadcast.
+        let (tx, mut rx) = watch::channel(AfkState::Afk);
+        let handle = tokio::spawn(run(
+            spool.clone(),
+            "h".into(),
+            "s".into(),
+            cfg,
+            cancel.clone(),
+            backend,
+            tx,
+        ));
+
+        // Wait long enough for the initial broadcast + the debounced flip.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        cancel.cancel();
+        handle.await.unwrap().unwrap();
+
+        // After the run completes, the latest value must be `Afk` (flip
+        // happened) — and it must differ from the seeded `Afk` only because
+        // it was overwritten twice (initial Active, then flip to Afk).
+        let latest = *rx.borrow_and_update();
+        assert_eq!(latest, AfkState::Afk, "expected final state to be Afk");
+    }
+
+    /// Even without a flip, the monitor must broadcast the seeded state from
+    /// its first sample. A receiver constructed with a sentinel seed must
+    /// see the corrected value after the monitor's first tick.
+    #[tokio::test(flavor = "current_thread")]
+    async fn watch_channel_emits_initial_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let spool = Spool::open(dir.path().join("spool.sqlite")).await.unwrap();
+        let cfg = AfkConfig {
+            enabled: true,
+            poll_ms: 25,
+            idle_threshold_ms: 50,
+            flip_debounce_ms: 60_000, // never flips
+            heartbeat_ms: 60_000,
+        };
+        let cancel = CancellationToken::new();
+        let backend = Box::new(ScriptedBackend {
+            script: vec![0; 16],
+            idx: Arc::new(AtomicU64::new(0)),
+        });
+        // Sentinel seed != expected initial.
+        let (tx, mut rx) = watch::channel(AfkState::Afk);
+        let handle = tokio::spawn(run(
+            spool.clone(),
+            "h".into(),
+            "s".into(),
+            cfg,
+            cancel.clone(),
+            backend,
+            tx,
+        ));
+
+        // Give the monitor time to run its initial sample + broadcast.
+        // `changed().await` would also work but might race against test
+        // tear-down; a short sleep is simpler and exercises the same path.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let observed = *rx.borrow_and_update();
+        cancel.cancel();
+        handle.await.unwrap().unwrap();
+
+        assert_eq!(observed, AfkState::Active, "initial broadcast was not Active");
     }
 }

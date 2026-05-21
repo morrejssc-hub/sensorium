@@ -15,6 +15,7 @@ use webp::Encoder;
 use crate::core::blob::BlobStore;
 use crate::core::envelope::Envelope;
 use crate::core::source::{Source, SpoolWriter};
+use crate::core::vlm::VlmRender;
 use crate::sources::active_window::exe_path;
 use crate::sources::active_window::probe::{self, ActiveWindow};
 
@@ -412,4 +413,33 @@ fn encode_webp(img: &DynamicImage, quality: f32) -> Result<Vec<u8>> {
         enc.encode(quality)
     };
     Ok(data.to_vec())
+}
+
+/// Render an `active_window.changed` envelope into a VLM prompt snippet.
+/// Returns `None` for `active_window.lost` and unrelated kinds — losing
+/// focus carries no visual information the model can use.
+///
+/// Title preference order: `title` (most informative) → `app_name` →
+/// `<unknown>`. Empty strings are treated as missing.
+pub fn render_for_vlm(env: &Envelope) -> Option<VlmRender> {
+    if env.source != "active_window" || env.kind != "active_window.changed" {
+        return None;
+    }
+
+    let window = env.payload.get("window")?;
+    let title = window
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let app = window
+        .get("app_name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let label = title.or(app).unwrap_or("<unknown>");
+    let text = format!("Focused: \"{label}\"");
+    let blobs = env.blob_refs.clone();
+    Some(VlmRender { text, blobs })
 }
