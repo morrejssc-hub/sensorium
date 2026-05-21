@@ -220,7 +220,9 @@ const TimelineView = () => {
     [visibleEnvs]
   );
   const vlmDescribedEnvs = useMemo(
-    () => visibleEnvs.filter((e) => e.kind === "vlm.window.described"),
+    // The dispatcher emits these as source="vlm", kind="window.described"
+    // (two separate fields, not one dotted string).
+    () => visibleEnvs.filter((e) => e.source === "vlm" && e.kind === "window.described"),
     [visibleEnvs]
   );
 
@@ -1218,6 +1220,10 @@ async function fetchEnvelopesFlat(limit = 5000) {
   for (const e of items) {
     e._ts = Date.parse(e.occurred_at) / 1000;
   }
+  // The viewer's /api/envelopes returns newest-first (to match the legacy
+  // capture view); the timeline assumes ascending order for thumbnail
+  // packing and lane rendering, so re-sort here.
+  items.sort((a, b) => a._ts - b._ts);
   return items;
 }
 
