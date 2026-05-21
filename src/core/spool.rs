@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -9,7 +10,7 @@ use uuid::Uuid;
 
 use crate::core::envelope::Envelope;
 
-const SCHEMA: &str = r#"
+const SCHEMA: &str = r##"
 CREATE TABLE IF NOT EXISTS outbox (
     id          INTEGER PRIMARY KEY,
     event_id    TEXT UNIQUE NOT NULL,
@@ -49,7 +50,16 @@ CREATE TABLE IF NOT EXISTS afk_interval (
 );
 CREATE INDEX IF NOT EXISTS idx_afk_session ON afk_interval(session_id, start_ms);
 CREATE INDEX IF NOT EXISTS idx_afk_time    ON afk_interval(end_ms);
-"#;
+
+-- VLM dispatcher cursor (one row per logical dispatcher, keyed by `name`).
+-- Tracks the last outbox event id consumed by a closed window so restarts
+-- can replay only the tail. See docs/vlm.md '### 重启恢复'.
+CREATE TABLE IF NOT EXISTS vlm_cursor (
+    name           TEXT PRIMARY KEY,
+    last_event_id  TEXT NOT NULL,
+    updated_at_ms  INTEGER NOT NULL
+);
+"##;
 
 /// A pending delivery row materialized for the uploader.
 #[derive(Debug, Clone)]
@@ -371,6 +381,148 @@ impl Spool {
         .await?
     }
 
+    // ── VLM dispatcher helpers ──────────────────────────────────────────
+    //
+    // See docs/vlm.md "## Tail 机制" / "### 重启恢复". The dispatcher uses
+    // `vlm_cursor` as a "last fully-described event" marker; on restart we
+    // replay outbox rows strictly after the cursor and skip any that were
+    // already referenced by an emitted `vlm.window.described` envelope.
+
+    /// Look up the dispatcher cursor (last event id consumed + when it was
+    /// updated). Returns `None` if the cursor has never been written.
+    pub async fn vlm_cursor_get(&self, name: &str) -> Result<Option<(String, i64)>> {
+        let conn = self.inner.clone();
+        let name = name.to_string();
+        task::spawn_blocking(move || -> Result<Option<(String, i64)>> {
+            let conn = conn.blocking_lock();
+            let row = conn
+                .query_row(
+                    "SELECT last_event_id, updated_at_ms FROM vlm_cursor WHERE name = ?1",
+                    params![name],
+                    |r| {
+                        let event_id: String = r.get(0)?;
+                        let updated_at_ms: i64 = r.get(1)?;
+                        Ok((event_id, updated_at_ms))
+                    },
+                )
+                .optional()?;
+            Ok(row)
+        })
+        .await?
+    }
+
+    /// Upsert the dispatcher cursor. Always overwrites — the dispatcher
+    /// advances it monotonically (closed window's max event id) so we don't
+    /// need conditional updates.
+    pub async fn vlm_cursor_set(
+        &self,
+        name: &str,
+        event_id: &str,
+        updated_at_ms: i64,
+    ) -> Result<()> {
+        let conn = self.inner.clone();
+        let name = name.to_string();
+        let event_id = event_id.to_string();
+        task::spawn_blocking(move || -> Result<()> {
+            let conn = conn.blocking_lock();
+            conn.execute(
+                "INSERT INTO vlm_cursor (name, last_event_id, updated_at_ms)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(name) DO UPDATE SET
+                    last_event_id = excluded.last_event_id,
+                    updated_at_ms = excluded.updated_at_ms",
+                params![name, event_id, updated_at_ms],
+            )?;
+            Ok(())
+        })
+        .await?
+    }
+
+    /// Outbox rows ordered by insertion (`id ASC`), starting strictly after
+    /// the row whose `event_id == after`. When `after` is `None`, returns
+    /// every row.
+    ///
+    /// Used by [`super::vlm`]'s recovery path: replay everything the
+    /// dispatcher hasn't seen yet so a freshly-started process picks up
+    /// where the previous one stopped.
+    pub async fn outbox_after(&self, after: Option<&str>) -> Result<Vec<Envelope>> {
+        let conn = self.inner.clone();
+        let after = after.map(str::to_string);
+        task::spawn_blocking(move || -> Result<Vec<Envelope>> {
+            let conn = conn.blocking_lock();
+            let cursor_id: Option<i64> = match after.as_deref() {
+                Some(eid) => conn
+                    .query_row(
+                        "SELECT id FROM outbox WHERE event_id = ?1",
+                        params![eid],
+                        |r| r.get(0),
+                    )
+                    .optional()?,
+                None => None,
+            };
+            let mut stmt = match cursor_id {
+                Some(_) => conn.prepare(
+                    "SELECT envelope FROM outbox WHERE id > ?1 ORDER BY id ASC",
+                )?,
+                None => conn.prepare("SELECT envelope FROM outbox ORDER BY id ASC")?,
+            };
+            let mapper = |r: &rusqlite::Row<'_>| -> rusqlite::Result<Vec<u8>> { r.get(0) };
+            let mut out = Vec::new();
+            let rows = if let Some(cid) = cursor_id {
+                stmt.query_map(params![cid], mapper)?.collect::<Vec<_>>()
+            } else {
+                stmt.query_map([], mapper)?.collect::<Vec<_>>()
+            };
+            for r in rows {
+                let bytes = r?;
+                let env: Envelope = serde_json::from_slice(&bytes)?;
+                out.push(env);
+            }
+            Ok(out)
+        })
+        .await?
+    }
+
+    /// Union of `payload.ref_event_ids` across every persisted
+    /// `vlm.window.described` envelope. Used to skip events that were
+    /// already covered by a window on a previous run.
+    pub async fn outbox_vlm_described_ref_ids(&self) -> Result<HashSet<String>> {
+        let conn = self.inner.clone();
+        task::spawn_blocking(move || -> Result<HashSet<String>> {
+            let conn = conn.blocking_lock();
+            let mut stmt = conn.prepare(
+                "SELECT envelope FROM outbox
+                 WHERE source = 'vlm' AND id IN (
+                     SELECT id FROM outbox WHERE source = 'vlm'
+                 )
+                 ORDER BY id ASC",
+            )?;
+            let rows = stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))?;
+            let mut acc: HashSet<String> = HashSet::new();
+            for r in rows {
+                let bytes = r?;
+                let env: Envelope = match serde_json::from_slice::<Envelope>(&bytes) {
+                    Ok(e) => e,
+                    Err(_) => continue,
+                };
+                if env.kind != "window.described" {
+                    continue;
+                }
+                let Some(arr) = env.payload.get("ref_event_ids").and_then(|v| v.as_array())
+                else {
+                    continue;
+                };
+                for v in arr {
+                    if let Some(s) = v.as_str() {
+                        acc.insert(s.to_string());
+                    }
+                }
+            }
+            Ok(acc)
+        })
+        .await?
+    }
+
     pub async fn delete_events(&self, event_ids: &[Uuid]) -> Result<()> {
         if event_ids.is_empty() {
             return Ok(());
@@ -475,6 +627,86 @@ mod tests {
         spool.append(&dummy(3), &["fs".into()]).await.unwrap();
         assert_eq!(spool.max_seq("test").await.unwrap(), 5);
         assert_eq!(spool.max_seq("other").await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn vlm_cursor_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let spool = Spool::open(dir.path().join("spool.sqlite")).await.unwrap();
+        assert!(spool.vlm_cursor_get("dispatcher").await.unwrap().is_none());
+        spool
+            .vlm_cursor_set("dispatcher", "evt-a", 1_000)
+            .await
+            .unwrap();
+        let got = spool.vlm_cursor_get("dispatcher").await.unwrap().unwrap();
+        assert_eq!(got.0, "evt-a");
+        assert_eq!(got.1, 1_000);
+        spool
+            .vlm_cursor_set("dispatcher", "evt-b", 2_000)
+            .await
+            .unwrap();
+        let got = spool.vlm_cursor_get("dispatcher").await.unwrap().unwrap();
+        assert_eq!(got.0, "evt-b");
+        assert_eq!(got.1, 2_000);
+    }
+
+    #[tokio::test]
+    async fn outbox_after_returns_strictly_after_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let spool = Spool::open(dir.path().join("spool.sqlite")).await.unwrap();
+        let a = dummy(1);
+        let b = dummy(2);
+        let c = dummy(3);
+        spool.append(&a, &["fs".into()]).await.unwrap();
+        spool.append(&b, &["fs".into()]).await.unwrap();
+        spool.append(&c, &["fs".into()]).await.unwrap();
+
+        // None → all rows
+        let all = spool.outbox_after(None).await.unwrap();
+        assert_eq!(all.len(), 3);
+
+        // Strictly after `a` → b, c
+        let tail = spool
+            .outbox_after(Some(&a.event_id.to_string()))
+            .await
+            .unwrap();
+        assert_eq!(tail.len(), 2);
+        assert_eq!(tail[0].event_id, b.event_id);
+        assert_eq!(tail[1].event_id, c.event_id);
+
+        // Unknown id → returns everything (treated like None)
+        let unknown = spool
+            .outbox_after(Some("00000000-0000-7000-8000-000000000000"))
+            .await
+            .unwrap();
+        assert_eq!(unknown.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn outbox_vlm_described_ref_ids_unions_all_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let spool = Spool::open(dir.path().join("spool.sqlite")).await.unwrap();
+
+        // Two vlm.window.described envelopes carrying different ref id sets,
+        // plus one unrelated envelope.
+        let mut win1 = dummy(1);
+        win1.source = "vlm".into();
+        win1.kind = "window.described".into();
+        win1.payload = json!({ "ref_event_ids": ["a", "b"] });
+        let mut win2 = dummy(2);
+        win2.source = "vlm".into();
+        win2.kind = "window.described".into();
+        win2.payload = json!({ "ref_event_ids": ["b", "c"] });
+
+        spool.append(&win1, &["fs".into()]).await.unwrap();
+        spool.append(&win2, &["fs".into()]).await.unwrap();
+        spool.append(&dummy(3), &["fs".into()]).await.unwrap();
+
+        let s = spool.outbox_vlm_described_ref_ids().await.unwrap();
+        assert_eq!(s.len(), 3);
+        assert!(s.contains("a"));
+        assert!(s.contains("b"));
+        assert!(s.contains("c"));
     }
 
     #[tokio::test]

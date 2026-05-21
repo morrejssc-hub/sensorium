@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::Result;
 use async_trait::async_trait;
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -26,6 +27,12 @@ pub struct SpoolWriter {
     identity: SourceIdentity,
     seq: Arc<AtomicU64>,
     sink_ids: Arc<Vec<String>>,
+    /// Best-effort fanout channel. When `Some`, every successfully-written
+    /// envelope is mirrored onto this channel (drop on full / closed). The
+    /// VLM dispatcher subscribes here so it sees events in real time, no
+    /// DB polling. Sources don't know about this channel — it's plumbed in
+    /// by sensoriumd at startup and shared across every writer it builds.
+    event_tx: Option<mpsc::Sender<Envelope>>,
 }
 
 impl SpoolWriter {
@@ -40,7 +47,16 @@ impl SpoolWriter {
             identity,
             seq: Arc::new(AtomicU64::new(start_seq)),
             sink_ids,
+            event_tx: None,
         }
+    }
+
+    /// Attach (or clear) the dispatcher fanout channel. Idempotent: returns
+    /// a new writer with `event_tx` set; the original is unchanged so existing
+    /// clones keep their previous setting.
+    pub fn with_event_tx(mut self, tx: Option<mpsc::Sender<Envelope>>) -> Self {
+        self.event_tx = tx;
+        self
     }
 
     /// Build an envelope from `b`, stamp identity/seq, persist it to the spool,
@@ -62,6 +78,19 @@ impl SpoolWriter {
         // Note: build-time `source` from b is ignored — identity wins.
         let id = envelope.event_id;
         self.spool.append(&envelope, &self.sink_ids).await?;
+
+        // Best-effort fanout to the VLM dispatcher. The dispatcher's own
+        // emitted envelopes (`source = "vlm"`) MUST NOT re-enter the
+        // channel — otherwise the watcher would try to render them and we'd
+        // loop. Gate here so callers don't have to remember.
+        if envelope.source != "vlm"
+            && let Some(tx) = self.event_tx.as_ref()
+        {
+            // `try_send` drops on a full channel — VLM is opportunistic; if
+            // the dispatcher falls behind it can also recover from the
+            // outbox on next restart.
+            let _ = tx.try_send(envelope);
+        }
         Ok(id)
     }
 }
