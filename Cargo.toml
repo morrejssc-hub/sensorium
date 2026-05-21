@@ -90,3 +90,6 @@ tempfile = "3.14"
 # `test-util` enables `#[tokio::test(start_paused = true)]`, which lets the
 # afk monitor's poll loop run against virtual time.
 tokio = { version = "1.48", features = ["full", "test-util"] }
+# `tower::ServiceExt::oneshot` is the cleanest way to call an axum Router
+# from a test without binding a real port; viewer integration tests use it.
+tower = { version = "0.5", features = ["util"] }

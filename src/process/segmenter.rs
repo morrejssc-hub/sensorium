@@ -111,6 +111,7 @@ impl Segmenter {
                 hint: d.hint.clone(),
                 status: SegmentStatus::Active,
                 created_at: now,
+                user_description: None,
             };
             self.store.insert_segment(&row).await?;
         }

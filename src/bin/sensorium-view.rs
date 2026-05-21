@@ -80,7 +80,19 @@ async fn main() -> Result<()> {
     let bound = listener.local_addr()?;
     info!(addr = %bound, root = %root.display(), db = %db_path.display(), "sensorium-view listening");
     println!("open http://{}/", bound);
-    sensorium::viewer::serve(listener, root, store, idle_gap_ms, afk).await
+    // Standalone `sensorium-view` has no orchestrator hooks: no audit
+    // emitter (single-machine read-mostly tool), no VLM dispatcher
+    // (sensoriumd owns that). The defaults degrade gracefully on the
+    // server side, so the SPA can talk to either flavor uniformly.
+    let cfg = sensorium::viewer::ViewerConfig {
+        root,
+        store,
+        idle_gap_ms,
+        afk,
+        user_audit: None,
+        redescribe: None,
+    };
+    sensorium::viewer::serve(listener, cfg).await
 }
 
 struct Args {

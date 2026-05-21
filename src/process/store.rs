@@ -19,14 +19,15 @@ use crate::core::fs_reader::Cursor as FsCursor;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS segment (
-    id            TEXT PRIMARY KEY,
-    start_ts      INTEGER NOT NULL,
-    end_ts        INTEGER,
-    origin        TEXT NOT NULL,
-    replaces_json TEXT,
-    hint          TEXT,
-    status        TEXT NOT NULL DEFAULT 'active',
-    created_at    INTEGER NOT NULL
+    id               TEXT PRIMARY KEY,
+    start_ts         INTEGER NOT NULL,
+    end_ts           INTEGER,
+    origin           TEXT NOT NULL,
+    replaces_json    TEXT,
+    hint             TEXT,
+    status           TEXT NOT NULL DEFAULT 'active',
+    created_at       INTEGER NOT NULL,
+    user_description TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_segment_status_start ON segment(status, start_ts);
 
@@ -105,6 +106,11 @@ pub struct SegmentRow {
     pub hint: Option<String>,
     pub status: SegmentStatus,
     pub created_at: i64,
+    /// Free-form user note pinned to this segment. Edited via the viewer's
+    /// `PATCH /api/segments/:id` and never touched by the auto segmenter
+    /// (auto rerun only deletes `origin='auto' AND status='active'` rows).
+    #[serde(default)]
+    pub user_description: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -145,6 +151,14 @@ impl Store {
             conn.pragma_update(None, "synchronous", "NORMAL")?;
             conn.pragma_update(None, "foreign_keys", "ON")?;
             conn.execute_batch(SCHEMA)?;
+            // Backfill migration: existing databases created before
+            // `user_description` was added won't have the column. sqlite
+            // returns a "duplicate column" error if it already exists; we
+            // swallow that so re-opens are idempotent.
+            let _ = conn.execute(
+                "ALTER TABLE segment ADD COLUMN user_description TEXT",
+                [],
+            );
             Ok(conn)
         })
         .await??;
@@ -211,7 +225,7 @@ impl Store {
             // status / range predicates. Use prepared SQL paths per filter
             // to keep things simple instead of dynamically building SQL.
             let mut stmt = conn.prepare(
-                "SELECT id, start_ts, end_ts, origin, replaces_json, hint, status, created_at
+                "SELECT id, start_ts, end_ts, origin, replaces_json, hint, status, created_at, user_description
                  FROM segment
                  WHERE (?1 = 1 OR status = 'active')
                    AND (?2 IS NULL OR end_ts IS NULL OR end_ts >= ?2)
@@ -239,7 +253,7 @@ impl Store {
             let conn = conn.blocking_lock();
             let row = conn
                 .query_row(
-                    "SELECT id, start_ts, end_ts, origin, replaces_json, hint, status, created_at
+                    "SELECT id, start_ts, end_ts, origin, replaces_json, hint, status, created_at, user_description
                      FROM segment WHERE id = ?1",
                     params![id],
                     row_to_segment,
@@ -265,8 +279,8 @@ impl Store {
             };
             conn.execute(
                 "INSERT INTO segment
-                   (id, start_ts, end_ts, origin, replaces_json, hint, status, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                   (id, start_ts, end_ts, origin, replaces_json, hint, status, created_at, user_description)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     seg.id,
                     seg.start_ts,
@@ -276,6 +290,7 @@ impl Store {
                     seg.hint,
                     seg.status.as_str(),
                     seg.created_at,
+                    seg.user_description,
                 ],
             )?;
             Ok(())
@@ -306,6 +321,29 @@ impl Store {
             conn.execute(
                 "UPDATE segment SET hint = ?1 WHERE id = ?2",
                 params![hint, id],
+            )?;
+            Ok(())
+        })
+        .await?
+    }
+
+    /// Set the user-authored description on a segment, or clear it with
+    /// `None`. This is an in-place update (no suspend/replace dance) —
+    /// `user_description` is metadata that doesn't affect segment identity
+    /// or any downstream report's correctness, so we don't need history.
+    pub async fn update_segment_user_description(
+        &self,
+        id: &str,
+        desc: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.inner.clone();
+        let id = id.to_string();
+        let desc = desc.map(|s| s.to_string());
+        task::spawn_blocking(move || -> Result<()> {
+            let conn = conn.blocking_lock();
+            conn.execute(
+                "UPDATE segment SET user_description = ?1 WHERE id = ?2",
+                params![desc, id],
             )?;
             Ok(())
         })
@@ -354,8 +392,8 @@ impl Store {
             {
                 let mut stmt = tx.prepare(
                     "INSERT INTO segment
-                       (id, start_ts, end_ts, origin, replaces_json, hint, status, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                       (id, start_ts, end_ts, origin, replaces_json, hint, status, created_at, user_description)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 )?;
                 for seg in &new_segs {
                     let replaces_json = if seg.replaces.is_empty() {
@@ -372,6 +410,7 @@ impl Store {
                         seg.hint,
                         seg.status.as_str(),
                         seg.created_at,
+                        seg.user_description,
                     ])?;
                 }
             }
@@ -484,6 +523,7 @@ fn row_to_segment(r: &rusqlite::Row<'_>) -> rusqlite::Result<Result<SegmentRow>>
     let hint: Option<String> = r.get(5)?;
     let status: String = r.get(6)?;
     let created_at: i64 = r.get(7)?;
+    let user_description: Option<String> = r.get(8)?;
     Ok((|| -> Result<SegmentRow> {
         let replaces: Vec<String> = match replaces_json.as_deref() {
             Some(s) if !s.is_empty() => serde_json::from_str(s)?,
@@ -498,6 +538,7 @@ fn row_to_segment(r: &rusqlite::Row<'_>) -> rusqlite::Result<Result<SegmentRow>>
             hint,
             status: SegmentStatus::parse(&status)?,
             created_at,
+            user_description,
         })
     })())
 }
@@ -542,6 +583,7 @@ mod tests {
             hint: None,
             status: SegmentStatus::Active,
             created_at: 0,
+            user_description: None,
         }
     }
 
@@ -647,5 +689,32 @@ mod tests {
             .unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].id, "u");
+    }
+
+    #[tokio::test]
+    async fn user_description_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("p.sqlite")).await.unwrap();
+        store
+            .insert_segment(&seg("a", 100, Some(200), SegmentOrigin::Auto))
+            .await
+            .unwrap();
+        // Initially None.
+        let row = store.get_segment("a").await.unwrap().unwrap();
+        assert_eq!(row.user_description, None);
+        // Set to Some.
+        store
+            .update_segment_user_description("a", Some("kicking the tires"))
+            .await
+            .unwrap();
+        let row = store.get_segment("a").await.unwrap().unwrap();
+        assert_eq!(row.user_description.as_deref(), Some("kicking the tires"));
+        // Clear back to None.
+        store
+            .update_segment_user_description("a", None)
+            .await
+            .unwrap();
+        let row = store.get_segment("a").await.unwrap().unwrap();
+        assert_eq!(row.user_description, None);
     }
 }

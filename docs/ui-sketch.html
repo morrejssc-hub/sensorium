@@ -640,6 +640,7 @@
     <a href="#capture">① capture</a>
     <a href="#reports">② reports</a>
     <a href="#builder">③ builder</a>
+    <a href="#timeline">④ timeline v3</a>
   </nav>
 </div>
 
@@ -1257,6 +1258,413 @@
     色块在缩略图<b>底层</b>，不挡 thumbnail。每段左上角一个 chip（编号 + 名字 + origin 小圆点：实心=auto / 空心=user）。
     <br>所有写操作都在<b>右栏 inspector</b>，CLI / viewer / 未来的 Tauri shell 都走同一组 HTTP API；timeline 上的拖拽手势只是这些 API 的 sugar。
     完成编辑后 → <code>generate report</code> 调 <code>POST /api/reports</code>，跳回 ② 高亮新报告。
+  </div>
+</section>
+
+
+<!-- ════════════════════════════════════════════════════════════════════
+     ④ TIMELINE VIEW v3 — zoomable axis · lanes · side panel
+     ════════════════════════════════════════════════════════════════════
+     This is the SPA target the viewer HTTP-API extension chunk feeds.
+     The shape is one zoomable horizontal axis stacked with named lanes;
+     the side panel is the single write surface for every edit operation.
+     -->
+<section class="view" id="timeline">
+  <header>
+    <span class="ix">04</span>
+    <h2>时间线视图 · timeline v3</h2>
+    <span class="note">单根可缩放时间轴 + 多 lane 堆叠；侧面板做所有写操作 (PATCH / split / merge / suspend / re-describe)。</span>
+  </header>
+
+  <div class="frame">
+    <!-- ── top bar: hour / day / range mode + zoom + suspended toggle ── -->
+    <div class="topbar">
+      <div class="brand">
+        <div class="mark"></div>
+        <div class="name">sensorium</div>
+        <div class="badge live">timeline</div>
+      </div>
+      <div class="tabs">
+        <button>capture</button>
+        <button>reports</button>
+        <button class="on">timeline</button>
+      </div>
+      <div class="spacer"></div>
+
+      <!-- range-mode picker: hour / day / custom range ----------------- -->
+      <div class="tabs" style="background: var(--bg);">
+        <button>hour</button>
+        <button class="on">day</button>
+        <button>range…</button>
+      </div>
+
+      <div class="divider-v"></div>
+
+      <!-- zoom & pan ---------------------------------------------------- -->
+      <div class="zoom">
+        <button class="btn">−</button>
+        <div class="px">3.20 px/min</div>
+        <button class="btn">+</button>
+        <button class="btn">fit</button>
+        <button class="btn">now</button>
+      </div>
+
+      <div class="divider-v"></div>
+
+      <!-- suspended visibility ----------------------------------------- -->
+      <label class="mono" style="display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-2);">
+        <input type="checkbox" style="accent-color: var(--accent);" />
+        show suspended
+      </label>
+    </div>
+
+    <!-- ── stage with all the lanes ─────────────────────────────────── -->
+    <div class="builder-body" style="grid-template-columns: 1fr 360px;">
+
+      <div style="display: flex; flex-direction: column; min-width: 0;">
+        <div class="stage tall" style="flex: 1;">
+
+          <!-- left rail: lane labels ----------------------------------- -->
+          <div class="sources">
+            <div class="sources-h">lanes</div>
+
+            <div class="src">
+              <div class="l">segments</div>
+              <div class="s">main · editable</div>
+              <div class="c">37 active · 4 suspended</div>
+            </div>
+
+            <div class="src">
+              <div class="l">screenshots</div>
+              <div class="s">thumb strip</div>
+              <div class="c">2,140 in range</div>
+            </div>
+
+            <div class="src">
+              <div class="l">focus density</div>
+              <div class="s">active_window · sparkline</div>
+              <div class="c">528 focus changes</div>
+            </div>
+
+            <div class="src">
+              <div class="l">quickcapture</div>
+              <div class="s">user notes · markers</div>
+              <div class="c">7 captures</div>
+            </div>
+
+            <div class="src">
+              <div class="l">afk</div>
+              <div class="s">idle band</div>
+              <div class="c">2× &gt; 5 min</div>
+            </div>
+
+            <div class="src">
+              <div class="l">VLM described</div>
+              <div class="s">coverage band</div>
+              <div class="c">68% covered</div>
+            </div>
+          </div>
+
+          <!-- canvas: ruler + lane stack ------------------------------- -->
+          <div class="canvas">
+            <!-- ruler same shape as ③, day mode (24 hour ticks) -->
+            <div class="ruler">
+              <div class="tick" style="left:  4%; top: 30px; height: 18px;"></div>
+              <div class="tick" style="left: 20%; top: 30px; height: 18px;"></div>
+              <div class="tick" style="left: 36%; top: 30px; height: 18px;"></div>
+              <div class="tick" style="left: 52%; top: 30px; height: 18px;"></div>
+              <div class="tick" style="left: 68%; top: 30px; height: 18px;"></div>
+              <div class="tick" style="left: 84%; top: 30px; height: 18px;"></div>
+              <div class="label" style="left:  4%; top: 8px;">09:00</div>
+              <div class="label" style="left: 20%; top: 8px;">11:00</div>
+              <div class="label noon" style="left: 36%; top: 8px;">13:00</div>
+              <div class="label" style="left: 52%; top: 8px;">15:00</div>
+              <div class="label" style="left: 68%; top: 8px;">17:00</div>
+              <div class="label" style="left: 84%; top: 8px;">19:00</div>
+              <div class="playhead" style="left: 60%;"></div>
+              <div class="playhead-pill" style="left: 60%;">16:18:42</div>
+            </div>
+
+            <!-- segments lane (main editable layer) ------------------- -->
+            <div class="row compact" style="height: 64px;">
+              <!-- background hatch ribbon to mark "this is the editable lane" -->
+              <div style="position: absolute; inset: 0 0 0 0; background:
+                repeating-linear-gradient(90deg, transparent 0 80px, oklch(1 0 0 / 0.02) 80px 81px);"></div>
+
+              <!-- segment 1 (selected) -->
+              <div class="seg-fill selected" style="color: var(--seg-2); top: 4px; bottom: 4px; left: 4%; width: 22%; position: absolute;"></div>
+              <div class="seg-bound session" style="color: var(--seg-2); left: 4%;"></div>
+              <div class="seg-label selected" style="color: var(--seg-2); left: calc(4% + 8px); top: 8px;">
+                <span class="origin"></span><span class="id">#7b</span><span class="txt">viewer http api</span>
+              </div>
+
+              <div class="seg-bound" style="color: var(--seg-2); left: 26%;"></div>
+
+              <!-- seg 2 -->
+              <div class="seg-fill" style="color: var(--seg-6); top: 4px; bottom: 4px; left: 26%; width: 16%; position: absolute;"></div>
+              <div class="seg-label" style="color: var(--seg-6); left: calc(26% + 8px); top: 8px;">
+                <span class="origin"></span><span class="id">#7c</span><span class="txt">figma</span>
+              </div>
+
+              <div class="seg-bound" style="color: var(--seg-6); left: 42%;"></div>
+
+              <!-- seg 3 (user-merged) -->
+              <div class="seg-fill" style="color: var(--seg-3); top: 4px; bottom: 4px; left: 42%; width: 30%; position: absolute;"></div>
+              <div class="seg-label" style="color: var(--seg-3); left: calc(42% + 8px); top: 8px;">
+                <span class="origin user"></span><span class="id">#7d</span><span class="txt">vscode · segmenter</span>
+              </div>
+
+              <!-- suspended slice (faded grey, only visible when toggle is on) -->
+              <div class="seg-fill suspended" style="top: 4px; bottom: 4px; left: 60%; width: 6%; position: absolute;"></div>
+              <div class="seg-bound" style="color: var(--seg-sus); left: 60%;"></div>
+              <div class="seg-bound" style="color: var(--seg-sus); left: 66%;"></div>
+
+              <div class="seg-bound" style="color: var(--seg-3); left: 72%;"></div>
+
+              <!-- seg 4 -->
+              <div class="seg-fill" style="color: var(--seg-5); top: 4px; bottom: 4px; left: 72%; width: 24%; position: absolute;"></div>
+              <div class="seg-label" style="color: var(--seg-5); left: calc(72% + 8px); top: 8px;">
+                <span class="origin"></span><span class="id">#7e</span><span class="txt">slack · review</span>
+              </div>
+
+              <div class="seg-bound session" style="color: var(--seg-5); left: 96%;"></div>
+            </div>
+
+            <!-- screenshot thumb strip ------------------------------- -->
+            <div class="row compact" style="height: 76px; padding-top: 4px;">
+              <div class="thumb code"    style="left:  5%; top: 8px; width: 70px; height: 58px;"></div>
+              <div class="thumb code"    style="left: 13%; top: 8px; width: 70px; height: 58px;"></div>
+              <div class="thumb code"    style="left: 19%; top: 8px; width: 70px; height: 58px;"><div class="stackbadge">+3</div></div>
+              <div class="thumb browser" style="left: 30%; top: 8px; width: 70px; height: 58px;"></div>
+              <div class="thumb browser" style="left: 36%; top: 8px; width: 70px; height: 58px;"></div>
+              <div class="thumb code"    style="left: 46%; top: 8px; width: 70px; height: 58px;"></div>
+              <div class="thumb code"    style="left: 54%; top: 8px; width: 70px; height: 58px;"><div class="stackbadge">+5</div></div>
+              <div class="thumb code"    style="left: 64%; top: 8px; width: 70px; height: 58px;"></div>
+              <div class="thumb term"    style="left: 74%; top: 8px; width: 70px; height: 58px;"></div>
+              <div class="thumb chat"    style="left: 86%; top: 8px; width: 70px; height: 58px;"></div>
+            </div>
+
+            <!-- focus density sparkline (synthetic SVG) -------------- -->
+            <div class="row compact" style="height: 56px; padding: 6px 0;">
+              <svg viewBox="0 0 1000 40" preserveAspectRatio="none"
+                   style="position: absolute; left: 0; right: 0; top: 4px; width: 100%; height: 44px;">
+                <!-- area fill -->
+                <path fill="color-mix(in oklch, oklch(0.795 0.135 198) 14%, transparent)"
+                      d="M 0 40
+                         L 40 38 80 28 120 18 160 24 200 14 240 22 280 8 320 16 360 12 400 6
+                         440 18 480 28 520 22 540 38 600 30 640 12 680 22 720 18 760 26 800 14
+                         840 22 880 18 920 30 960 28 1000 36 L 1000 40 0 40 Z"/>
+                <!-- stroke -->
+                <path fill="none" stroke="oklch(0.795 0.135 198)" stroke-width="1.4"
+                      d="M 0 40 L 40 38 80 28 120 18 160 24 200 14 240 22 280 8 320 16 360 12 400 6
+                         440 18 480 28 520 22 540 38 600 30 640 12 680 22 720 18 760 26 800 14
+                         840 22 880 18 920 30 960 28 1000 36"/>
+              </svg>
+            </div>
+
+            <!-- quickcapture markers --------------------------------- -->
+            <div class="row compact" style="height: 40px;">
+              <!-- triangle markers; sit at the timestamps of /capture envelopes -->
+              <div style="position: absolute; left: 11%; top: 10px; width: 0; height: 0;
+                          border-left: 7px solid transparent; border-right: 7px solid transparent;
+                          border-top: 12px solid var(--seg-3);"></div>
+              <div style="position: absolute; left: 11%; top: 24px; font-family: var(--mono); font-size: 10px; color: var(--seg-3); transform: translateX(-50%);">note</div>
+
+              <div style="position: absolute; left: 37%; top: 10px; width: 0; height: 0;
+                          border-left: 7px solid transparent; border-right: 7px solid transparent;
+                          border-top: 12px solid var(--seg-3);"></div>
+              <div style="position: absolute; left: 37%; top: 24px; font-family: var(--mono); font-size: 10px; color: var(--seg-3); transform: translateX(-50%);">clip</div>
+
+              <div style="position: absolute; left: 78%; top: 10px; width: 0; height: 0;
+                          border-left: 7px solid transparent; border-right: 7px solid transparent;
+                          border-top: 12px solid var(--seg-3);"></div>
+              <div style="position: absolute; left: 78%; top: 24px; font-family: var(--mono); font-size: 10px; color: var(--seg-3); transform: translateX(-50%);">note</div>
+            </div>
+
+            <!-- afk band -------------------------------------------- -->
+            <div class="row compact" style="height: 36px;">
+              <!-- two afk slabs longer than 5 min -->
+              <div style="position: absolute; left: 33%; top: 8px; bottom: 8px; width: 4%;
+                          background: repeating-linear-gradient(45deg,
+                            color-mix(in oklch, var(--muted) 30%, transparent) 0 6px,
+                            color-mix(in oklch, var(--muted) 12%, transparent) 6px 12px);
+                          border: 1px solid var(--muted); border-radius: 3px;"
+                   title="afk · 10:42 → 10:58 (16m)"></div>
+              <div style="position: absolute; left: 67%; top: 8px; bottom: 8px; width: 5%;
+                          background: repeating-linear-gradient(45deg,
+                            color-mix(in oklch, var(--muted) 30%, transparent) 0 6px,
+                            color-mix(in oklch, var(--muted) 12%, transparent) 6px 12px);
+                          border: 1px solid var(--muted); border-radius: 3px;"
+                   title="afk · 14:08 → 14:31 (23m)"></div>
+              <span style="position: absolute; left: 8px; top: 10px; font-family: var(--mono);
+                          font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.1em;">afk</span>
+            </div>
+
+            <!-- VLM described coverage band ------------------------- -->
+            <div class="row compact" style="height: 36px;">
+              <!-- coverage bars: filled wherever vlm.window.described intersects the visible range -->
+              <div style="position: absolute; left:  4%; top: 8px; bottom: 8px; width: 14%;
+                          background: color-mix(in oklch, var(--accent-2) 25%, transparent);
+                          border: 1px solid color-mix(in oklch, var(--accent-2) 60%, transparent);
+                          border-radius: 3px;"></div>
+              <div style="position: absolute; left: 26%; top: 8px; bottom: 8px; width: 12%;
+                          background: color-mix(in oklch, var(--accent-2) 25%, transparent);
+                          border: 1px solid color-mix(in oklch, var(--accent-2) 60%, transparent);
+                          border-radius: 3px;"></div>
+              <div style="position: absolute; left: 42%; top: 8px; bottom: 8px; width: 20%;
+                          background: color-mix(in oklch, var(--accent-2) 25%, transparent);
+                          border: 1px solid color-mix(in oklch, var(--accent-2) 60%, transparent);
+                          border-radius: 3px;"></div>
+              <div style="position: absolute; left: 76%; top: 8px; bottom: 8px; width: 18%;
+                          background: color-mix(in oklch, var(--accent-2) 25%, transparent);
+                          border: 1px solid color-mix(in oklch, var(--accent-2) 60%, transparent);
+                          border-radius: 3px;"></div>
+              <span style="position: absolute; left: 8px; top: 10px; font-family: var(--mono);
+                          font-size: 10px; color: var(--accent-2); text-transform: uppercase; letter-spacing: 0.1em;">vlm</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- hint strip: drag, split, multi-select, side panel ------ -->
+        <div class="hints">
+          <span class="hint"><span class="k">drag segment edge</span> POST move-boundary</span>
+          <span class="hint"><span class="k">alt-click on segment</span> POST split</span>
+          <span class="hint"><span class="k">⇧ click / framed select</span> POST merge</span>
+          <span class="hint"><span class="k">dbl-click / right-click</span> open side panel</span>
+          <span style="flex:1"></span>
+          <span class="mono" style="color: var(--faint);">all writes → sensoriumd · audit envelope on each</span>
+        </div>
+      </div>
+
+      <!-- ── side panel: single write surface ─────────────────────── -->
+      <aside class="builder-side">
+        <header>
+          <div class="sm">selected segment</div>
+          <h3>viewer http api</h3>
+          <div class="meta">
+            #7b · 09:30 → 12:08 · 2h 38m
+            <span style="margin-left: 6px; padding: 1px 5px; border: 1px solid var(--seg-2);
+                         border-radius: 3px; color: var(--seg-2); font-size: 10px;
+                         text-transform: uppercase; letter-spacing: 0.06em;">active</span>
+          </div>
+        </header>
+
+        <dl class="ins-meta">
+          <dt>origin</dt> <dd><span class="chip" style="color: var(--seg-2);"><span class="swatch"></span>auto · v0</span></dd>
+          <dt>hint</dt>   <dd class="mono">viewer-http-api</dd>
+          <dt>envelopes</dt> <dd class="mono">312 (288 focus / 22 shot / 2 note)</dd>
+        </dl>
+
+        <!-- relabel: hint input ---------------------------------- -->
+        <div style="padding: 12px 16px; border-bottom: 1px solid var(--line-soft);">
+          <label style="display: block; font-family: var(--mono); font-size: 10px; color: var(--muted);
+                        text-transform: uppercase; letter-spacing: 0.1em; margin-bottom: 6px;">hint (relabel)</label>
+          <div style="display: flex; gap: 6px;">
+            <input value="viewer-http-api"
+                   style="flex: 1; padding: 7px 9px; background: var(--bg); border: 1px solid var(--line);
+                          border-radius: 6px; color: var(--text); font-family: var(--mono); font-size: 12px;" />
+            <button class="btn primary" style="padding: 6px 12px;">apply</button>
+          </div>
+          <div style="font-family: var(--mono); font-size: 10px; color: var(--faint); margin-top: 4px;">
+            → POST /api/segments/:id/relabel
+          </div>
+        </div>
+
+        <!-- user description: textarea -------------------------- -->
+        <div style="padding: 12px 16px; border-bottom: 1px solid var(--line-soft);">
+          <label style="display: block; font-family: var(--mono); font-size: 10px; color: var(--muted);
+                        text-transform: uppercase; letter-spacing: 0.1em; margin-bottom: 6px;">user description</label>
+          <textarea rows="4"
+                    style="width: 100%; padding: 8px 10px; background: var(--bg); border: 1px solid var(--line);
+                           border-radius: 6px; color: var(--text); font-family: var(--mono); font-size: 11px;
+                           resize: vertical; outline: none; line-height: 1.5;"
+                    placeholder="what was this segment really about?">finishing up the GET /api/segments/:id detail shape — envelopes + representative blob + ai_description aggregation</textarea>
+          <div style="display: flex; align-items: center; gap: 6px; margin-top: 6px;">
+            <button class="btn primary" style="padding: 6px 12px;">save</button>
+            <span style="flex:1"></span>
+            <span style="font-family: var(--mono); font-size: 10px; color: var(--faint);">
+              → PATCH /api/segments/:id
+            </span>
+          </div>
+        </div>
+
+        <!-- big-action buttons: suspend / redescribe ------------- -->
+        <div class="actions" style="grid-template-columns: 1fr 1fr;">
+          <button class="btn"><span style="color: var(--accent-2);">⟳</span> re-describe (VLM)
+            <span class="kbd">R</span></button>
+          <button class="btn danger">⊘ suspend
+            <span class="kbd">X</span></button>
+        </div>
+        <div style="padding: 4px 16px 10px; font-family: var(--mono); font-size: 10px; color: var(--faint);">
+          re-describe → POST /api/segments/:id/redescribe<br>
+          suspend → POST /api/segments/:id/suspend  (writes <span style="color: var(--text-2);">segment.suspended</span> envelope)
+        </div>
+
+        <!-- envelope list, collapsible (from enriched GET /api/segments/:id) -->
+        <div class="env-strip" style="border-top: 1px solid var(--line-soft);">
+          <div class="lbl" style="display: flex; align-items: center; gap: 6px;">
+            envelopes
+            <span style="color: var(--faint); text-transform: none; letter-spacing: 0;">— from GET /api/segments/:id</span>
+            <span style="flex:1"></span>
+            <button class="btn ghost" style="padding: 2px 6px; font-size: 10px;">▼ collapse</button>
+          </div>
+
+          <div class="env-row">
+            <span class="t">09:30:02</span>
+            <span class="k"><em>focus →</em> code.exe</span>
+            <span class="tag focus">focus</span>
+          </div>
+          <div class="env-row">
+            <span class="t">09:32:18</span>
+            <span class="k">screenshot · monitor 1</span>
+            <span class="tag shot">shot</span>
+          </div>
+          <div class="env-row">
+            <span class="t">10:14:55</span>
+            <span class="k">vlm.window.described <em>(intersects)</em></span>
+            <span class="tag" style="color: var(--accent-2);">vlm</span>
+          </div>
+          <div class="env-row">
+            <span class="t">10:42:08</span>
+            <span class="k">meta.afk.start <em>(synth, 16m)</em></span>
+            <span class="tag" style="color: var(--muted);">afk</span>
+          </div>
+          <div class="env-row">
+            <span class="t">11:18:41</span>
+            <span class="k">note · <em>"v3 lane breakdown"</em></span>
+            <span class="tag note">note</span>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <!-- "restore" footer · only shown when the selected segment is suspended -->
+    <div class="builder-foot" style="display: none;">
+      <div class="left"><b>#7d.a</b> is suspended — drop into the active layer?</div>
+      <button class="btn primary">restore segment</button>
+    </div>
+  </div>
+
+  <!-- legend re-used from ③ + new lane swatches -->
+  <div class="legend">
+    <span class="lg"><span class="sw" style="background: color-mix(in oklch, var(--seg-2) 26%, transparent);"></span> selected segment</span>
+    <span class="lg"><span class="sw" style="background: color-mix(in oklch, var(--seg-3) 14%, transparent);"></span> user-edited (hollow origin dot)</span>
+    <span class="lg"><span class="sw" style="background: repeating-linear-gradient(45deg, transparent 0 4px, var(--seg-sus) 4px 5px);"></span> suspended (hidden by default · toggle in top bar)</span>
+    <span class="lg"><span class="sw" style="background: repeating-linear-gradient(45deg, color-mix(in oklch, var(--muted) 30%, transparent) 0 4px, color-mix(in oklch, var(--muted) 12%, transparent) 4px 8px); border: 1px solid var(--muted);"></span> afk band</span>
+    <span class="lg"><span class="sw" style="background: color-mix(in oklch, var(--accent-2) 25%, transparent); border: 1px solid color-mix(in oklch, var(--accent-2) 60%, transparent);"></span> VLM described coverage</span>
+  </div>
+
+  <div class="caption">
+    <b>一根缩放轴 + 多 lane 堆叠</b>。最上面那条 <code>segments</code> lane 是唯一可编辑的层 ——
+    拖段边界 = <code>POST move-boundary</code>，alt-click = <code>POST split</code>，shift-click / 框选 = <code>POST merge</code>，
+    双击 / 右键 = 打开右栏 inspector。每个写操作除了改 process.sqlite，<b>都会回一条 <code>source="user"</code> 的 envelope 到 outbox</b>
+    (kind ∈ <code>segment.split / merge / move_boundary / relabeled / user_described / suspended</code>) ——
+    远端 sink 因此也能审计。<br>
+    侧面板是<b>唯一写口</b>：relabel 输入框 → <code>POST :id/relabel</code>，user description textarea → <code>PATCH :id { user_description }</code>，
+    <code>re-describe</code> 把段塞回 VLM dispatcher 的 <b>User 优先级队列</b>（dispatcher 没上线时返回 <code>vlm_disabled</code>），
+    <code>suspend</code> 走统一编辑路径。Envelope 列表来自 enriched <code>GET /api/segments/:id</code>，
+    一次拉回段内所有 envelope + 代表帧 blob + 聚合的 <code>ai_description</code>。<br>
+    suspended 段默认隐藏；topbar 勾上 <code>show suspended</code> 后以<b>淡灰 + 对角线 hatch</b> 显示，点击进入恢复模式（侧面板底部"restore segment"按钮）。
   </div>
 </section>
 
