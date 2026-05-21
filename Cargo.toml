@@ -30,7 +30,7 @@ required-features = ["process"]
 default = ["source-screenshot", "source-quickcapture", "source-active-window", "viewer", "process"]
 source-screenshot = ["dep:xcap", "dep:image", "dep:webp"]
 source-quickcapture = ["dep:xcap", "dep:image", "dep:webp", "dep:axum", "dep:base64"]
-source-active-window = ["dep:xcap", "dep:image", "dep:webp", "dep:windows-sys"]
+source-active-window = ["dep:xcap", "dep:image", "dep:webp"]
 # `sink-fs` is always compiled — it has no extra deps and is the local-loop
 # default. Sink features only gate sinks that pull non-trivial deps.
 sink-s3 = ["dep:rust-s3"]
@@ -68,10 +68,25 @@ tower-http = { version = "0.6", features = ["fs"], optional = true }
 clap = { version = "4.5", features = ["derive"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
+# Required by the afk monitor (`GetLastInputInfo`, `GetTickCount`) as well as
+# `source-active-window`. afk is always compiled in, so windows-sys is no
+# longer optional on Windows; the `source-active-window` feature simply pulls
+# the same crate.
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_System_Threading",
-], optional = true }
+    "Win32_System_SystemInformation",
+    "Win32_UI_Input_KeyboardAndMouse",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# `libloading` lets the afk monitor dlopen libX11 / libXss at runtime so a
+# Wayland-only (or headless) system still builds and runs — the X11 backend
+# just fails to construct and we fall back to the no-op Wayland backend.
+libloading = "0.8"
 
 [dev-dependencies]
 tempfile = "3.14"
+# `test-util` enables `#[tokio::test(start_paused = true)]`, which lets the
+# afk monitor's poll loop run against virtual time.
+tokio = { version = "1.48", features = ["full", "test-util"] }

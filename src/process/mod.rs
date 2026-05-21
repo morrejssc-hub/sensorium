@@ -37,6 +37,13 @@ pub struct ProcessConfig {
     /// segment, short enough that "stepped away from the desk" does.
     #[serde(default = "default_idle_gap_ms")]
     pub idle_gap_ms: u64,
+    /// Continuous `afk` interval (in milliseconds) that triggers a hard
+    /// segment boundary. Drives the synthetic `meta.afk.start` /
+    /// `meta.afk.end` envelopes synthesised by the segmenter from the
+    /// `afk_interval` timeseries. Default 5 minutes — matches the threshold
+    /// suggested in `docs/sources.md`.
+    #[serde(default = "default_afk_hard_cut_ms")]
+    pub afk_hard_cut_ms: u64,
 }
 
 fn default_true() -> bool {
@@ -51,12 +58,17 @@ fn default_idle_gap_ms() -> u64 {
     5 * 60 * 1000
 }
 
+fn default_afk_hard_cut_ms() -> u64 {
+    5 * 60 * 1000
+}
+
 impl Default for ProcessConfig {
     fn default() -> Self {
         Self {
             enabled: default_true(),
             db_path: default_db_path(),
             idle_gap_ms: default_idle_gap_ms(),
+            afk_hard_cut_ms: default_afk_hard_cut_ms(),
         }
     }
 }

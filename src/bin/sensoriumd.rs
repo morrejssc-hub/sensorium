@@ -113,6 +113,19 @@ async fn main() -> Result<()> {
     .await?;
     handles.extend(source_handles);
 
+    // Start afk monitor (framework subsystem; not a Source — see docs/sources.md).
+    if cfg.afk.enabled {
+        let afk_handle = sensorium::afk::AfkMonitor::spawn(
+            spool.clone(),
+            identity_host.clone(),
+            session_id.clone(),
+            cfg.afk.clone(),
+            cancel.clone(),
+        );
+        handles.push(afk_handle);
+        info!("afk monitor enabled");
+    }
+
     info!("sensoriumd up");
 
     // Exit on Ctrl-C / SIGTERM, or if any task cancels the global token

@@ -9,9 +9,15 @@
 //! Cuts:
 //! - `meta.session.start` → hard cut (close prior, open new).
 //! - `meta.session.end` → hard cut (close prior, no new opened until next event).
+//! - `meta.afk.start` → hard cut (close prior; no new opened — the user is away).
+//! - `meta.afk.end` → hard cut (open new on user's return).
 //! - idle gap longer than `idle_gap_ms` → hard cut.
 //! - `active_window.changed` → soft cut (close prior, open new with hint).
 //! - everything else (screenshot frames, quickcapture, focus.lost) → extend.
+//!
+//! `meta.afk.*` envelopes are not real events on the spool — the segmenter
+//! synthesises them in-memory from the `afk_interval` timeseries before
+//! invoking the rules. See `Segmenter::run`.
 
 use crate::core::envelope::Envelope;
 
@@ -67,14 +73,19 @@ impl SegmentationRules for RulesV1 {
             }
 
             match kind {
-                "meta.session.end" => {
+                "meta.session.end" | "meta.afk.start" => {
+                    // session.end: process is going away. afk.start: user
+                    // walked away long enough that we don't want their
+                    // absence smeared into the prior segment.
                     if let Some(mut c) = current.take() {
                         c.end_ts = Some(ts);
                         segs.push(c);
                     }
                     // Don't open a new segment; wait for next event.
                 }
-                "meta.session.start" => {
+                "meta.session.start" | "meta.afk.end" => {
+                    // session.start: fresh process. afk.end: user came back.
+                    // Both open a fresh segment.
                     if let Some(mut c) = current.take() {
                         c.end_ts = Some(ts);
                         segs.push(c);
@@ -186,6 +197,30 @@ mod tests {
         assert_eq!(segs[1].hint.as_deref(), Some("code"));
         assert_eq!(segs[2].hint.as_deref(), Some("browser"));
         assert_eq!(segs[2].end_ts, None);
+    }
+
+    #[test]
+    fn afk_start_end_hard_cut() {
+        let rules = RulesV1 {
+            idle_gap_ms: 10 * 60 * 1000,
+        };
+        let envs = vec![
+            env(100, "meta.session.start", json!({})),
+            env(110, "screenshot.frame", json!({})),
+            env(120, "meta.afk.start", json!({})),
+            // User is gone — no events fire in this gap (their absence is
+            // already encoded by afk.start/end).
+            env(900, "meta.afk.end", json!({})),
+            env(910, "screenshot.frame", json!({})),
+        ];
+        let segs = rules.segment(&envs);
+        assert_eq!(segs.len(), 2, "got {segs:?}");
+        // First segment closes at afk.start.
+        assert_eq!(segs[0].start_ts, 100_000);
+        assert_eq!(segs[0].end_ts, Some(120_000));
+        // Second segment opens at afk.end.
+        assert_eq!(segs[1].start_ts, 900_000);
+        assert_eq!(segs[1].end_ts, None);
     }
 
     #[test]

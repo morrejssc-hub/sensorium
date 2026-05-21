@@ -35,6 +35,20 @@ CREATE TABLE IF NOT EXISTS delivery (
 CREATE INDEX IF NOT EXISTS idx_delivery_pending
     ON delivery(sink_id, next_attempt_at)
     WHERE delivered_at IS NULL;
+
+-- Timeseries: afk monitor state intervals (framework subsystem, not a source).
+-- Never goes through outbox/delivery — just lives here so we don't open a
+-- second DB. See docs/sources.md "framework 子系统：afk".
+CREATE TABLE IF NOT EXISTS afk_interval (
+    host        TEXT    NOT NULL,
+    start_ms    INTEGER NOT NULL,
+    end_ms      INTEGER NOT NULL,
+    state       TEXT    NOT NULL,
+    session_id  TEXT    NOT NULL,
+    PRIMARY KEY (host, start_ms)
+);
+CREATE INDEX IF NOT EXISTS idx_afk_session ON afk_interval(session_id, start_ms);
+CREATE INDEX IF NOT EXISTS idx_afk_time    ON afk_interval(end_ms);
 "#;
 
 /// A pending delivery row materialized for the uploader.
@@ -43,6 +57,16 @@ pub struct PendingRow {
     pub event_id: Uuid,
     pub envelope: Envelope,
     pub attempts: u32,
+}
+
+/// One row from `afk_interval`. `state` is `"active"` or `"afk"`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AfkIntervalRow {
+    pub host: String,
+    pub session_id: String,
+    pub state: String,
+    pub start_ms: i64,
+    pub end_ms: i64,
 }
 
 /// Persistent local queue. Thin async wrapper around a single rusqlite
@@ -255,6 +279,92 @@ impl Spool {
                 if let Ok(u) = Uuid::parse_str(&s) {
                     out.push(u);
                 }
+            }
+            Ok(out)
+        })
+        .await?
+    }
+
+    /// Insert a freshly-opened afk_interval row. `end_ms` starts equal to
+    /// `start_ms`; subsequent [`Self::afk_heartbeat`] calls push it forward
+    /// while the state holds.
+    pub async fn afk_open_interval(
+        &self,
+        host: &str,
+        session_id: &str,
+        state: &str,
+        start_ms: i64,
+    ) -> Result<()> {
+        let conn = self.inner.clone();
+        let host = host.to_string();
+        let session_id = session_id.to_string();
+        let state = state.to_string();
+        task::spawn_blocking(move || -> Result<()> {
+            let conn = conn.blocking_lock();
+            conn.execute(
+                "INSERT INTO afk_interval (host, session_id, state, start_ms, end_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?4)",
+                params![host, session_id, state, start_ms],
+            )?;
+            Ok(())
+        })
+        .await?
+    }
+
+    /// Push the open row's `end_ms` forward (heartbeat) or pin it at the flip
+    /// instant (final beat before opening the next row). Identified by the
+    /// `(host, session_id, start_ms)` triple — the open row's primary key.
+    pub async fn afk_heartbeat(
+        &self,
+        host: &str,
+        session_id: &str,
+        start_ms: i64,
+        end_ms: i64,
+    ) -> Result<()> {
+        let conn = self.inner.clone();
+        let host = host.to_string();
+        let session_id = session_id.to_string();
+        task::spawn_blocking(move || -> Result<()> {
+            let conn = conn.blocking_lock();
+            conn.execute(
+                "UPDATE afk_interval
+                 SET end_ms = ?1
+                 WHERE host = ?2 AND session_id = ?3 AND start_ms = ?4",
+                params![end_ms, host, session_id, start_ms],
+            )?;
+            Ok(())
+        })
+        .await?
+    }
+
+    /// Rows whose `[start_ms, end_ms)` overlaps `[from_ms, to_ms)`. Pass
+    /// `i64::MIN` / `i64::MAX` for an unbounded side.
+    pub async fn afk_intervals_in_range(
+        &self,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<Vec<AfkIntervalRow>> {
+        let conn = self.inner.clone();
+        task::spawn_blocking(move || -> Result<Vec<AfkIntervalRow>> {
+            let conn = conn.blocking_lock();
+            let mut stmt = conn.prepare(
+                "SELECT host, session_id, state, start_ms, end_ms
+                 FROM afk_interval
+                 WHERE start_ms < ?2 AND end_ms > ?1
+                 ORDER BY start_ms ASC",
+            )?;
+            let rows = stmt.query_map(params![from_ms, to_ms], |r| {
+                Ok(AfkIntervalRow {
+                    host: r.get(0)?,
+                    session_id: r.get(1)?,
+                    state: r.get(2)?,
+                    start_ms: r.get(3)?,
+                    end_ms: r.get(4)?,
+                })
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
             }
             Ok(out)
         })

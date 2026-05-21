@@ -27,6 +27,7 @@ use tokio::net::TcpListener;
 use tower_http::services::ServeDir;
 use uuid::Uuid;
 
+use crate::Spool;
 use crate::core::envelope::Envelope;
 use crate::core::fs_reader::FsReader;
 use crate::process::{
@@ -41,13 +42,24 @@ struct AppState {
     /// `ProcessConfig::idle_gap_ms` — kept on the state so callers don't
     /// need to re-load config on every `/api/segments/run`.
     idle_gap_ms: u64,
+    /// Optional spool + afk hard-cut threshold; when present, the segmenter
+    /// will splice in synthetic `meta.afk.*` envelopes. `None` means the
+    /// viewer was launched without a config (legacy `sensorium-view <root>`
+    /// invocation) and there is no spool to read afk intervals from.
+    afk: Option<(Spool, u64)>,
 }
 
-pub fn router(root: PathBuf, store: Store, idle_gap_ms: u64) -> Router {
+pub fn router(
+    root: PathBuf,
+    store: Store,
+    idle_gap_ms: u64,
+    afk: Option<(Spool, u64)>,
+) -> Router {
     let state = Arc::new(AppState {
         root: root.clone(),
         store,
         idle_gap_ms,
+        afk,
     });
     Router::new()
         .route("/", get(index))
@@ -96,8 +108,9 @@ pub async fn serve(
     root: PathBuf,
     store: Store,
     idle_gap_ms: u64,
+    afk: Option<(Spool, u64)>,
 ) -> Result<()> {
-    let app = router(root, store, idle_gap_ms);
+    let app = router(root, store, idle_gap_ms, afk);
     axum::serve(listener, app).await?;
     Ok(())
 }
@@ -342,7 +355,10 @@ async fn run_segmenter(
     let rules = RulesV1 {
         idle_gap_ms: state.idle_gap_ms,
     };
-    let seg = Segmenter::new(state.store.clone(), reader, rules);
+    let mut seg = Segmenter::new(state.store.clone(), reader, rules);
+    if let Some((spool, hard_cut)) = state.afk.clone() {
+        seg = seg.with_afk(spool, hard_cut);
+    }
     let r = seg.run().await.map_err(server_err)?;
     Ok(Json(SegmenterRunReport {
         envelopes_read: r.envelopes_read,

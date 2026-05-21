@@ -9,9 +9,11 @@
 //! invocation, which is fine until N actually hurts.
 
 use anyhow::Result;
-use chrono::Utc;
+use chrono::{TimeZone, Utc};
 use uuid::Uuid;
 
+use crate::Spool;
+use crate::core::envelope::Envelope;
 use crate::core::fs_reader::{FsReader, cursor_from_last};
 use crate::process::rules::{DraftSegment, SegmentationRules};
 use crate::process::store::{
@@ -22,6 +24,16 @@ pub struct Segmenter {
     store: Store,
     reader: FsReader,
     rules: Box<dyn SegmentationRules + 'static>,
+    /// Optional spool handle for reading the `afk_interval` timeseries. When
+    /// `None`, the segmenter runs without afk hard-cut awareness — useful in
+    /// tests and back-compat for call sites that haven't been wired up yet.
+    afk: Option<AfkInput>,
+}
+
+#[derive(Clone)]
+struct AfkInput {
+    spool: Spool,
+    hard_cut_ms: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -40,7 +52,16 @@ impl Segmenter {
             store,
             reader,
             rules: Box::new(rules),
+            afk: None,
         }
+    }
+
+    /// Attach a spool handle so the segmenter can read `afk_interval` rows
+    /// and inject synthetic `meta.afk.start` / `meta.afk.end` envelopes for
+    /// any continuous `afk` stretch longer than `hard_cut_ms`.
+    pub fn with_afk(mut self, spool: Spool, hard_cut_ms: u64) -> Self {
+        self.afk = Some(AfkInput { spool, hard_cut_ms });
+        self
     }
 
     /// Read every envelope, regenerate auto-active segments around user
@@ -49,6 +70,7 @@ impl Segmenter {
     /// time).
     pub async fn run(&self) -> Result<SegmenterReport> {
         let envs = self.reader.read_since(None).await?;
+        let envs = self.merge_afk(envs).await?;
         let drafts = self.rules.segment(&envs);
 
         // Pull every user-decided range and subtract from the drafts:
@@ -98,6 +120,71 @@ impl Segmenter {
             envelopes_read: envs.len(),
             segments_emitted: drafts.len(),
         })
+    }
+}
+
+impl Segmenter {
+    /// Read afk intervals overlapping the envelope window and splice in
+    /// synthetic `meta.afk.start` / `meta.afk.end` envelopes for any
+    /// continuous `afk` stretch longer than the configured threshold.
+    ///
+    /// Synthetic envelopes carry `source = "afk"` and their own fresh
+    /// `event_id`; they exist only in this in-memory slice and are never
+    /// written back to the outbox.
+    async fn merge_afk(&self, envs: Vec<Envelope>) -> Result<Vec<Envelope>> {
+        let afk = match self.afk.as_ref() {
+            Some(a) => a,
+            None => return Ok(envs),
+        };
+        if envs.is_empty() {
+            return Ok(envs);
+        }
+        let from_ms = envs.first().map(|e| e.occurred_at.timestamp_millis()).unwrap_or(i64::MIN);
+        let to_ms = envs.last().map(|e| e.occurred_at.timestamp_millis()).unwrap_or(i64::MAX);
+        let rows = afk
+            .spool
+            .afk_intervals_in_range(from_ms, to_ms.saturating_add(1))
+            .await?;
+        let hard_cut = afk.hard_cut_ms as i64;
+        let mut synth: Vec<Envelope> = Vec::new();
+        for row in rows {
+            if row.state != "afk" {
+                continue;
+            }
+            if row.end_ms.saturating_sub(row.start_ms) <= hard_cut {
+                continue;
+            }
+            synth.push(make_synth(&row, "meta.afk.start", row.start_ms));
+            synth.push(make_synth(&row, "meta.afk.end", row.end_ms));
+        }
+        if synth.is_empty() {
+            return Ok(envs);
+        }
+        let mut merged = Vec::with_capacity(envs.len() + synth.len());
+        merged.extend(envs);
+        merged.extend(synth);
+        merged.sort_by(|a, b| a.occurred_at.cmp(&b.occurred_at));
+        Ok(merged)
+    }
+}
+
+fn make_synth(row: &crate::AfkIntervalRow, kind: &str, ts_ms: i64) -> Envelope {
+    let occurred_at = Utc.timestamp_millis_opt(ts_ms).single().unwrap_or_else(Utc::now);
+    Envelope {
+        event_id: Uuid::now_v7(),
+        source: "afk".into(),
+        kind: kind.into(),
+        schema_version: 1,
+        occurred_at,
+        seq: 0,
+        host: row.host.clone(),
+        session_id: row.session_id.clone(),
+        payload: serde_json::json!({
+            "start_ms": row.start_ms,
+            "end_ms": row.end_ms,
+            "state": row.state,
+        }),
+        blob_refs: vec![],
     }
 }
 

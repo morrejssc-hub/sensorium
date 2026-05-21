@@ -92,6 +92,17 @@ url = "http://localhost:8080/ingest"
 timeout_secs = 30
 inline_blobs = false
 
+# Framework subsystem: afk monitor. Polls a per-platform idle_ms signal and
+# writes state intervals to spool.sqlite::afk_interval. Top-level by design —
+# not a [sources.*] entry. The segmenter reads this for hard cuts when the
+# user is away from the keyboard.
+[afk]
+enabled = true
+poll_ms = 1000
+idle_threshold_ms = 120000
+flip_debounce_ms = 2000
+heartbeat_ms = 30000
+
 # 粗处理 (segmenter + edits + reports). Used by the `sensorium-segment` CLI
 # (and, later, the viewer's editing surface). Reads envelopes from the
 # `sinks.fs.path` directory above; writes a separate sqlite at `db_path`.
@@ -100,3 +111,6 @@ enabled = true
 db_path = "~/.local/share/sensorium/process.sqlite"
 # Idle gap (ms) that triggers a hard segment boundary. Default 5 minutes.
 idle_gap_ms = 300000
+# Continuous `afk` interval (ms) that triggers a hard segment boundary.
+# Default 5 minutes — matches docs/sources.md "Segmenter 怎么消费新结构".
+afk_hard_cut_ms = 300000

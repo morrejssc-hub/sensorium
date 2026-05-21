@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
+use sensorium::Spool;
 use sensorium::config::Config;
 use sensorium::process::Store;
 use tracing::info;
@@ -51,11 +52,22 @@ async fn main() -> Result<()> {
             .context("no fs-sink in config and no --root provided")?,
     };
 
-    let (db_path, idle_gap_ms) = match cfg {
-        Some(c) => (c.process.db_path, c.process.idle_gap_ms),
+    let (db_path, idle_gap_ms, afk) = match &cfg {
+        Some(c) => {
+            let spool = Spool::open(&c.spool.db_path)
+                .await
+                .with_context(|| format!("open spool {}", c.spool.db_path.display()))?;
+            (
+                c.process.db_path.clone(),
+                c.process.idle_gap_ms,
+                Some((spool, c.process.afk_hard_cut_ms)),
+            )
+        }
         None => {
             let defaults = sensorium::process::ProcessConfig::default();
-            (defaults.db_path, defaults.idle_gap_ms)
+            // No config means no spool path either — segmenter rerun from the
+            // viewer simply won't see afk intervals. fs-sink-only viewing.
+            (defaults.db_path, defaults.idle_gap_ms, None)
         }
     };
 
@@ -68,7 +80,7 @@ async fn main() -> Result<()> {
     let bound = listener.local_addr()?;
     info!(addr = %bound, root = %root.display(), db = %db_path.display(), "sensorium-view listening");
     println!("open http://{}/", bound);
-    sensorium::viewer::serve(listener, root, store, idle_gap_ms).await
+    sensorium::viewer::serve(listener, root, store, idle_gap_ms, afk).await
 }
 
 struct Args {

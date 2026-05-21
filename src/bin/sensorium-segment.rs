@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, anyhow};
 use chrono::{DateTime, TimeZone, Utc};
 use clap::{Parser, Subcommand};
+use sensorium::Spool;
 use sensorium::config::Config;
 use sensorium::core::fs_reader::FsReader;
 use sensorium::process::{
@@ -106,7 +107,11 @@ async fn main() -> Result<()> {
             let rules = RulesV1 {
                 idle_gap_ms: cfg.process.idle_gap_ms,
             };
-            let seg = Segmenter::new(store, reader, rules);
+            let spool = Spool::open(&cfg.spool.db_path)
+                .await
+                .context("open spool for afk intervals")?;
+            let seg = Segmenter::new(store, reader, rules)
+                .with_afk(spool, cfg.process.afk_hard_cut_ms);
             let report = seg.run().await?;
             println!(
                 "segmenter ran: {} envelopes → {} segments",

@@ -14,6 +14,11 @@ pub struct Config {
     pub sources: Sources,
     #[serde(default)]
     pub sinks: Sinks,
+    /// Framework subsystem (not a source). Top-level by design — its output
+    /// is consumed by multiple downstream components (segmenter, future VLM
+    /// dispatcher), so it doesn't belong under `[sources.*]`.
+    #[serde(default)]
+    pub afk: crate::afk::AfkConfig,
     #[cfg(feature = "process")]
     #[serde(default)]
     pub process: crate::process::ProcessConfig,

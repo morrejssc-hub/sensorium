@@ -1,3 +1,4 @@
+pub mod afk;
 pub mod config;
 pub mod core;
 #[cfg(feature = "process")]
@@ -11,5 +12,5 @@ pub use crate::core::blob::{BlobRef, BlobStore};
 pub use crate::core::envelope::Envelope;
 pub use crate::core::sink::{DynSink, Sink};
 pub use crate::core::source::{Source, SpoolWriter};
-pub use crate::core::spool::{PendingRow, Spool};
+pub use crate::core::spool::{AfkIntervalRow, PendingRow, Spool};
 pub use crate::core::uploader::Uploader;
