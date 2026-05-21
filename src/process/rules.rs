@@ -56,6 +56,13 @@ impl SegmentationRules for RulesV1 {
         let mut segs: Vec<DraftSegment> = Vec::new();
         let mut current: Option<DraftSegment> = None;
         let mut last_ts: Option<i64> = None;
+        // Once `meta.afk.start` fires, the user is away. Real events (frames,
+        // focus changes) may still arrive — capture daemons keep running —
+        // but they don't represent user activity and must not open a new
+        // segment. `in_afk` stays set until either `meta.afk.end` (the
+        // segmenter only synthesises that for *closed* afk windows) or a
+        // hard cut like `meta.session.start`.
+        let mut in_afk = false;
 
         for env in envs {
             let ts = env.occurred_at.timestamp_millis();
@@ -73,15 +80,21 @@ impl SegmentationRules for RulesV1 {
             }
 
             match kind {
-                "meta.session.end" | "meta.afk.start" => {
-                    // session.end: process is going away. afk.start: user
-                    // walked away long enough that we don't want their
-                    // absence smeared into the prior segment.
+                "meta.session.end" => {
                     if let Some(mut c) = current.take() {
                         c.end_ts = Some(ts);
                         segs.push(c);
                     }
-                    // Don't open a new segment; wait for next event.
+                    // A new session is a clean slate — if we were AFK, the
+                    // next session.start counts as the user being back.
+                    in_afk = false;
+                }
+                "meta.afk.start" => {
+                    if let Some(mut c) = current.take() {
+                        c.end_ts = Some(ts);
+                        segs.push(c);
+                    }
+                    in_afk = true;
                 }
                 "meta.session.start" | "meta.afk.end" => {
                     // session.start: fresh process. afk.end: user came back.
@@ -95,8 +108,15 @@ impl SegmentationRules for RulesV1 {
                         end_ts: None,
                         hint: None,
                     });
+                    in_afk = false;
                 }
                 "active_window.changed" => {
+                    if in_afk {
+                        // Window focus can still shift while the user is
+                        // away (notifications, OS animations). Don't let
+                        // that reopen a segment.
+                        continue;
+                    }
                     if let Some(mut c) = current.take() {
                         c.end_ts = Some(ts);
                         segs.push(c);
@@ -108,6 +128,9 @@ impl SegmentationRules for RulesV1 {
                     });
                 }
                 _ => {
+                    if in_afk {
+                        continue;
+                    }
                     if current.is_none() {
                         current = Some(DraftSegment {
                             start_ts: ts,
@@ -220,6 +243,49 @@ mod tests {
         assert_eq!(segs[0].end_ts, Some(120_000));
         // Second segment opens at afk.end.
         assert_eq!(segs[1].start_ts, 900_000);
+        assert_eq!(segs[1].end_ts, None);
+    }
+
+    #[test]
+    fn events_during_afk_do_not_reopen_segment() {
+        // The segmenter only emits `meta.afk.end` when the AFK window has
+        // actually closed — for an *open* window we get just `meta.afk.start`.
+        // Real events that fire while the user is still away (background
+        // screenshots, OS focus changes) must not open a new active segment.
+        let rules = RulesV1 {
+            idle_gap_ms: 10 * 60 * 1000,
+        };
+        let envs = vec![
+            env(100, "meta.session.start", json!({})),
+            env(110, "screenshot.frame", json!({})),
+            env(120, "meta.afk.start", json!({})),
+            env(200, "screenshot.frame", json!({})), // still away
+            env(300, "active_window.changed", json!({"window": {"app_name": "x"}})),
+        ];
+        let segs = rules.segment(&envs);
+        assert_eq!(segs.len(), 1, "got {segs:?}");
+        assert_eq!(segs[0].start_ts, 100_000);
+        assert_eq!(segs[0].end_ts, Some(120_000));
+    }
+
+    #[test]
+    fn session_start_clears_afk_state() {
+        // session.start always opens a fresh segment, even if we never saw
+        // a matching afk.end (e.g. crash / restart mid-AFK).
+        let rules = RulesV1 {
+            idle_gap_ms: 10 * 60 * 1000,
+        };
+        let envs = vec![
+            env(100, "meta.session.start", json!({})),
+            env(110, "meta.afk.start", json!({})),
+            env(200, "meta.session.start", json!({})), // restart while away
+            env(210, "screenshot.frame", json!({})),
+        ];
+        let segs = rules.segment(&envs);
+        // Segment 1: 100→110 (closed by afk.start). Segment 2: 200→open.
+        assert_eq!(segs.len(), 2, "got {segs:?}");
+        assert_eq!(segs[0].end_ts, Some(110_000));
+        assert_eq!(segs[1].start_ts, 200_000);
         assert_eq!(segs[1].end_ts, None);
     }
 

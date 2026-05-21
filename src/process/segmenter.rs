@@ -8,6 +8,8 @@
 //! split/merge/relabel sticks even after a rerun — and is O(N) per
 //! invocation, which is fine until N actually hurts.
 
+use std::collections::HashMap;
+
 use anyhow::Result;
 use chrono::{TimeZone, Utc};
 use uuid::Uuid;
@@ -69,8 +71,9 @@ impl Segmenter {
     /// marker (currently only for observability; the rebuild is full each
     /// time).
     pub async fn run(&self) -> Result<SegmenterReport> {
-        let envs = self.reader.read_since(None).await?;
-        let envs = self.merge_afk(envs).await?;
+        let real_envs = self.reader.read_since(None).await?;
+        let cursor = cursor_from_last(&real_envs);
+        let envs = self.merge_afk(real_envs).await?;
         let drafts = self.rules.segment(&envs);
 
         // Pull every user-decided range and subtract from the drafts:
@@ -112,7 +115,7 @@ impl Segmenter {
             self.store.insert_segment(&row).await?;
         }
 
-        if let Some(c) = cursor_from_last(&envs) {
+        if let Some(c) = cursor {
             self.store.set_cursor(&c).await?;
         }
 
@@ -145,18 +148,7 @@ impl Segmenter {
             .spool
             .afk_intervals_in_range(from_ms, to_ms.saturating_add(1))
             .await?;
-        let hard_cut = afk.hard_cut_ms as i64;
-        let mut synth: Vec<Envelope> = Vec::new();
-        for row in rows {
-            if row.state != "afk" {
-                continue;
-            }
-            if row.end_ms.saturating_sub(row.start_ms) <= hard_cut {
-                continue;
-            }
-            synth.push(make_synth(&row, "meta.afk.start", row.start_ms));
-            synth.push(make_synth(&row, "meta.afk.end", row.end_ms));
-        }
+        let synth = synthesize_afk_envelopes(&rows, afk.hard_cut_ms as i64);
         if synth.is_empty() {
             return Ok(envs);
         }
@@ -166,6 +158,45 @@ impl Segmenter {
         merged.sort_by(|a, b| a.occurred_at.cmp(&b.occurred_at));
         Ok(merged)
     }
+}
+
+/// Project AFK interval rows into in-memory `meta.afk.start` / `meta.afk.end`
+/// envelopes for the rules. Skips rows whose duration is at or below
+/// `hard_cut_ms`. For each (host, session_id) the *latest* row by
+/// `start_ms` is treated as still-open — we emit `meta.afk.start` but
+/// suppress `meta.afk.end`, because that row's `end_ms` is just the last
+/// heartbeat and the user hasn't actually returned.
+fn synthesize_afk_envelopes(rows: &[crate::AfkIntervalRow], hard_cut_ms: i64) -> Vec<Envelope> {
+    let mut latest_start: HashMap<(&str, &str), i64> = HashMap::new();
+    for row in rows {
+        let key = (row.host.as_str(), row.session_id.as_str());
+        latest_start
+            .entry(key)
+            .and_modify(|s| {
+                if row.start_ms > *s {
+                    *s = row.start_ms;
+                }
+            })
+            .or_insert(row.start_ms);
+    }
+    let mut synth: Vec<Envelope> = Vec::new();
+    for row in rows {
+        if row.state != "afk" {
+            continue;
+        }
+        if row.end_ms.saturating_sub(row.start_ms) <= hard_cut_ms {
+            continue;
+        }
+        synth.push(make_synth(row, "meta.afk.start", row.start_ms));
+        let is_open = latest_start
+            .get(&(row.host.as_str(), row.session_id.as_str()))
+            .copied()
+            == Some(row.start_ms);
+        if !is_open {
+            synth.push(make_synth(row, "meta.afk.end", row.end_ms));
+        }
+    }
+    synth
 }
 
 fn make_synth(row: &crate::AfkIntervalRow, kind: &str, ts_ms: i64) -> Envelope {
@@ -301,5 +332,63 @@ mod tests {
         let drafts = vec![d(100, None)];
         let out = subtract_user_ranges(drafts, &[(500, None)]);
         assert_eq!(out, vec![d(100, Some(500))]);
+    }
+
+    fn afk_row(state: &str, start_ms: i64, end_ms: i64) -> crate::AfkIntervalRow {
+        crate::AfkIntervalRow {
+            host: "h".into(),
+            session_id: "s".into(),
+            state: state.into(),
+            start_ms,
+            end_ms,
+        }
+    }
+
+    #[test]
+    fn synth_open_afk_emits_start_but_not_end() {
+        // The latest AFK row is "still open" — its end_ms is just the most
+        // recent heartbeat. Emitting meta.afk.end there would falsely tell
+        // the rules the user came back and create a bogus active segment.
+        let rows = vec![
+            afk_row("active", 0, 1_000),
+            afk_row("afk", 1_000, 5_000), // open: latest row, user still away
+        ];
+        let synth = synthesize_afk_envelopes(&rows, 100);
+        assert_eq!(synth.len(), 1);
+        assert_eq!(synth[0].kind, "meta.afk.start");
+        assert_eq!(synth[0].occurred_at.timestamp_millis(), 1_000);
+    }
+
+    #[test]
+    fn synth_closed_afk_emits_start_and_end() {
+        // A closed AFK row (followed by another row for the same session)
+        // gets both start and end — the rules then re-open an active segment
+        // at end_ms.
+        let rows = vec![
+            afk_row("active", 0, 1_000),
+            afk_row("afk", 1_000, 5_000),
+            afk_row("active", 5_000, 6_000),
+        ];
+        let synth = synthesize_afk_envelopes(&rows, 100);
+        assert_eq!(synth.len(), 2);
+        assert_eq!(synth[0].kind, "meta.afk.start");
+        assert_eq!(synth[0].occurred_at.timestamp_millis(), 1_000);
+        assert_eq!(synth[1].kind, "meta.afk.end");
+        assert_eq!(synth[1].occurred_at.timestamp_millis(), 5_000);
+    }
+
+    #[test]
+    fn synth_skips_rows_at_or_under_hard_cut() {
+        let rows = vec![
+            afk_row("afk", 0, 100), // duration == hard_cut → skip
+            afk_row("active", 100, 200),
+            afk_row("afk", 200, 500), // duration > hard_cut → keep
+            afk_row("active", 500, 600),
+        ];
+        let synth = synthesize_afk_envelopes(&rows, 100);
+        // Only the long AFK contributes start+end; the short one is dropped.
+        assert_eq!(synth.len(), 2);
+        assert_eq!(synth[0].occurred_at.timestamp_millis(), 200);
+        assert_eq!(synth[1].occurred_at.timestamp_millis(), 500);
     }
 }
