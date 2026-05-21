@@ -73,7 +73,7 @@
           `CGEventSourceSecondsSinceLastEventType` 留作 follow-up）
   - [x] 高频 poll + 状态去抖 + 翻转写新区间 + heartbeat 推进 end_ms
   - [x] 重启不缝合上一 session 的 open 区间
-  - [ ] 状态变更通过 watch channel 广播（VLM dispatcher 订阅用，留到 D 段做）
+  - [x] 状态变更通过 watch channel 广播（VLM dispatcher 订阅）
 - [x] **sensoriumd 启动时拉起 afk monitor task**（跟 source / VLM 并列
       生命周期）
 - [x] **segmenter 加 afk 硬切规则**：`state='afk' AND end_ms-start_ms > 阈值`
@@ -87,30 +87,30 @@
 
 > 详见 [`vlm.md`](vlm.md)。整块工作量集中在 dispatcher。
 
-- [ ] **`core::ocr` 空壳**：定义 trait + 一个 no-op 实现；screenshot 内
+- [x] **`core::ocr` 空壳**：定义 trait + 一个 no-op 实现；screenshot 内
       调它（v1 不实接 tesseract，留好钩子即可）
-- [ ] **`core::vlm` dispatcher（核心）**
-  - [ ] `VlmRender` 类型 + `register_renderer((source, kind), fn)` API
-  - [ ] emit fanout：sensoriumd 的写入口同步把 envelope 复制一份给 dispatcher channel
-  - [ ] `vlm_cursor` 表（spool.sqlite 同库）
-  - [ ] Watcher actor：tail channel → 调 render → 攒窗口 → 触发条件
+- [x] **`core::vlm` dispatcher（核心）**
+  - [x] `VlmRender` 类型 + `register_renderer((source, kind), fn)` API
+  - [x] emit fanout：sensoriumd 的写入口同步把 envelope 复制一份给 dispatcher channel
+  - [x] `vlm_cursor` 表（spool.sqlite 同库）
+  - [x] Watcher actor：tail channel → 调 render → 攒窗口 → 触发条件
         判定 → 关闭窗口推入优先级队列
-  - [ ] 订阅 afk monitor 状态：翻转 → afk 时关当前窗口；全 afk 窗口
+  - [x] 订阅 afk monitor 状态：翻转 → afk 时关当前窗口；全 afk 窗口
         worker 取到时跳过
-  - [ ] 密度→时长曲线（min/max/target_events 三参数）
-  - [ ] 三档优先级队列（User > Normal > Backfill），FIFO 同级；v1 接
+  - [x] 密度→时长曲线（min/max/target_events 三参数）
+  - [x] 三档优先级队列（User > Normal > Backfill），FIFO 同级；v1 接
         Normal 生产者；User 生产者预留 API；Backfill 不接
-  - [ ] Worker：pop 队列 → 拼 prompt → 调 OpenAI-compatible HTTP →
+  - [x] Worker：pop 队列 → 拼 prompt → 调 OpenAI-compatible HTTP →
         解析 JSON → emit `vlm.window.described`
-  - [ ] 指数退避重试 10 次后整体下线本次启动（fail-loud）
-  - [ ] 重启恢复：cursor + outbox 重放 + 已 emit 的 ref_event_ids 集合反推
-- [ ] **每个 source export `render_for_vlm`**
-  - [ ] screenshot：时间 + 监控 + OCR snippet + WebP blob
-  - [ ] active_window：时间 + 焦点身份 + 焦点窗口像素（如果有）
-  - [ ] quickcapture：时间 + 用户便签 + 粘贴图（如果有）
-  - [ ] meta.session.*：不参与，返回 `None`
-  - [ ] （afk 已经不是 source 不出现在 outbox，无需 render）
-- [ ] **配置 `[vlm]` + `[vlm.window]` + `[vlm.retry]`**（默认值见 vlm.md）
+  - [x] 指数退避重试 10 次后整体下线本次启动（fail-loud）
+  - [x] 重启恢复：cursor + outbox 重放 + 已 emit 的 ref_event_ids 集合反推
+- [x] **每个 source export `render_for_vlm`**
+  - [x] screenshot：时间 + 监控 + OCR snippet + WebP blob
+  - [x] active_window：时间 + 焦点身份 + 焦点窗口像素（如果有）
+  - [x] quickcapture：时间 + 用户便签 + 粘贴图（如果有）
+  - [x] meta.session.*：不参与，返回 `None`
+  - [x] （afk 已经不是 source 不出现在 outbox，无需 render）
+- [x] **配置 `[vlm]` + `[vlm.window]` + `[vlm.retry]`**（默认值见 vlm.md）
 
 ## E. UI（viewer 升级为粗处理操作面板）
 
@@ -123,34 +123,34 @@
 > 报告生成在 v1 **降级**：分段 + 段级描述做扎实后再决定形态，本节先不
 > 包含 report 写路径，只读视图保留。
 
-- [ ] **viewer HTTP API 扩展**
-  - [ ] `GET /api/segments?from&to&include_suspended`
-  - [ ] `GET /api/segments/:id`（含段内 envelope 概要 / 代表帧 BlobRef /
+- [x] **viewer HTTP API 扩展**
+  - [x] `GET /api/segments?from&to&include_suspended`
+  - [x] `GET /api/segments/:id`（含段内 envelope 概要 / 代表帧 BlobRef /
         `ai_description` / `user_description`）
-  - [ ] `POST /api/segments/run`（触发增量 segmenter）
-  - [ ] `POST /api/segments/:id/split { at_ts }` / `POST /api/segments/merge { ids }` / `move-boundary` / `relabel`
-  - [ ] `PATCH /api/segments/:id { user_description }`
-  - [ ] `POST /api/segments/:id/redescribe`（→ VLM dispatcher User 优先级）
-  - [ ] `GET /api/reports`（只读，沿用）；report 写路径暂缓
-  - [ ] 所有写操作以 envelope 形式回流 outbox（`source = "user"`）
-  - [ ] 所有写操作通过 sensoriumd 进程持有的 store；多 viewer 实例 OK，
+  - [x] `POST /api/segments/run`（触发增量 segmenter）
+  - [x] `POST /api/segments/:id/split { at_ts }` / `POST /api/segments/merge { ids }` / `move-boundary` / `relabel`
+  - [x] `PATCH /api/segments/:id { user_description }`
+  - [x] `POST /api/segments/:id/redescribe`（→ VLM dispatcher User 优先级）
+  - [x] `GET /api/reports`（只读，沿用）；report 写路径暂缓
+  - [x] 所有写操作以 envelope 形式回流 outbox（`source = "user"`）
+  - [x] 所有写操作通过 sensoriumd 进程持有的 store；多 viewer 实例 OK，
         单写者由 sqlite 进程内 mutex 保证
 
-- [ ] **timeline 视图（SPA 主界面）**
-  - [ ] 横轴时间，可缩放（小时 / 天 / 范围）；天/范围切换
-  - [ ] Lanes：segments 主轨 / screenshot 缩略带 / focus 密度 /
+- [x] **timeline 视图（SPA 主界面）**
+  - [x] 横轴时间，可缩放（小时 / 天 / 范围）；天/范围切换
+  - [x] Lanes：segments 主轨 / screenshot 缩略带 / focus 密度 /
         quickcapture 标记 / **afk 区间带** / **VLM 描述覆盖范围**
-  - [ ] suspended 段：默认隐藏，可切换显示（淡灰）
+  - [x] suspended 段：默认隐藏，可切换显示（淡灰）
 
-- [ ] **段编辑（timeline 上直接交互）**
-  - [ ] 拖段边界 → move-boundary
-  - [ ] 段上垂直线落点 → split
-  - [ ] 框选 / shift 点击多选 → merge
-  - [ ] 右键 / 双击 → 侧面板（relabel / 改 user_description / suspend /
+- [x] **段编辑（timeline 上直接交互）**
+  - [x] 拖段边界 → move-boundary
+  - [x] 段上垂直线落点 → split
+  - [x] 框选 / shift 点击多选 → merge
+  - [x] 右键 / 双击 → 侧面板（relabel / 改 user_description / suspend /
         重新描述 / 查看 envelope 列表）
-  - [ ] 撤销：从侧面板把 suspended 段恢复
+  - [x] 撤销：从侧面板把 suspended 段恢复
 
-- [ ] **设计稿先行**：在 docs/ 下放 UI 草图（ASCII / 截图）后再写 SPA，避免反复返工
+- [x] **设计稿先行**：在 docs/ 下放 UI 草图（ASCII / 截图）后再写 SPA，避免反复返工
 
 ## F. 延后
 
