@@ -328,9 +328,12 @@ impl Store {
     }
 
     /// Set the user-authored description on a segment, or clear it with
-    /// `None`. This is an in-place update (no suspend/replace dance) —
-    /// `user_description` is metadata that doesn't affect segment identity
-    /// or any downstream report's correctness, so we don't need history.
+    /// `None`. Promotes the segment to `origin='user'` so the description
+    /// survives the next segmenter rerun — `delete_auto_segments_from`
+    /// only purges `origin='auto'` rows, so once a user has annotated a
+    /// segment we own it. Setting back to `None` leaves it user-owned
+    /// (intentional: once you've taken a position on a segment, the
+    /// boundaries shouldn't snap back to whatever auto re-derived).
     pub async fn update_segment_user_description(
         &self,
         id: &str,
@@ -342,7 +345,7 @@ impl Store {
         task::spawn_blocking(move || -> Result<()> {
             let conn = conn.blocking_lock();
             conn.execute(
-                "UPDATE segment SET user_description = ?1 WHERE id = ?2",
+                "UPDATE segment SET user_description = ?1, origin = 'user' WHERE id = ?2",
                 params![desc, id],
             )?;
             Ok(())
@@ -699,22 +702,50 @@ mod tests {
             .insert_segment(&seg("a", 100, Some(200), SegmentOrigin::Auto))
             .await
             .unwrap();
-        // Initially None.
+        // Initially None, origin Auto.
         let row = store.get_segment("a").await.unwrap().unwrap();
         assert_eq!(row.user_description, None);
-        // Set to Some.
+        assert_eq!(row.origin, SegmentOrigin::Auto);
+        // Set to Some — also promotes origin to User so the description
+        // survives the next segmenter rerun.
         store
             .update_segment_user_description("a", Some("kicking the tires"))
             .await
             .unwrap();
         let row = store.get_segment("a").await.unwrap().unwrap();
         assert_eq!(row.user_description.as_deref(), Some("kicking the tires"));
-        // Clear back to None.
+        assert_eq!(row.origin, SegmentOrigin::User);
+        // Clear back to None — origin stays User on purpose; once the
+        // user has taken a position on this range we keep it.
         store
             .update_segment_user_description("a", None)
             .await
             .unwrap();
         let row = store.get_segment("a").await.unwrap().unwrap();
         assert_eq!(row.user_description, None);
+        assert_eq!(row.origin, SegmentOrigin::User);
+    }
+
+    #[tokio::test]
+    async fn user_description_survives_auto_purge() {
+        // Regression: PATCH user_description on an auto segment used to
+        // leave it as origin='auto', so the very next segmenter rerun
+        // (which calls delete_auto_segments_from(0)) would silently
+        // throw away the note.
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("p.sqlite")).await.unwrap();
+        store
+            .insert_segment(&seg("a", 100, Some(200), SegmentOrigin::Auto))
+            .await
+            .unwrap();
+        store
+            .update_segment_user_description("a", Some("the note"))
+            .await
+            .unwrap();
+        // Segmenter rerun simulation.
+        let deleted = store.delete_auto_segments_from(0).await.unwrap();
+        assert_eq!(deleted, 0, "described segment must not be purged");
+        let row = store.get_segment("a").await.unwrap().unwrap();
+        assert_eq!(row.user_description.as_deref(), Some("the note"));
     }
 }

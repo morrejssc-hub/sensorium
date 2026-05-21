@@ -325,7 +325,7 @@ async fn list_segments(
 #[derive(Serialize)]
 struct SegmentDetail {
     segment: SegmentRow,
-    /// Every envelope whose `occurred_at` falls inside `[start_ts, end_ts]`.
+    /// Every envelope whose `occurred_at` falls inside `[start_ts, end_ts)`.
     /// Open-ended segments (`end_ts is None`) include everything from
     /// `start_ts` onwards.
     envelopes: Vec<EnvelopeSummary>,
@@ -384,7 +384,11 @@ async fn get_segment(
         }
 
         let ts = env.occurred_at.timestamp_millis();
-        let inside = ts >= start_ms && end_ms.map(|e| ts <= e).unwrap_or(true);
+        // Half-open: [start_ts, end_ts). The event whose ts == end_ts is the
+        // boundary that opened the next segment, so it belongs there — not
+        // here. Otherwise every boundary `active_window.changed` would show
+        // up in both segments and dupe the representative blob.
+        let inside = ts >= start_ms && end_ms.map(|e| ts < e).unwrap_or(true);
         if !inside {
             continue;
         }
