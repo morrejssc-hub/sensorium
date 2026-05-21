@@ -5,11 +5,18 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use sensorium::BlobStore;
 use sensorium::Spool;
 use sensorium::config::Config;
+use sensorium::core::vlm::{
+    RendererRegistry, UserRedescribeReq, VlmDispatcher, VlmHandle,
+};
 use sensorium::process::Store;
+use sensorium::viewer::RedescribeHandle;
+use tokio_util::sync::CancellationToken;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
@@ -75,24 +82,116 @@ async fn main() -> Result<()> {
         .await
         .context("open process store")?;
 
+    // Optional VLM dispatcher for this binary. sensoriumd is the primary
+    // dispatcher owner; sensorium-view runs its own only so the "re-describe
+    // this segment" button has somewhere to push to when the user runs the
+    // viewer standalone (no co-located daemon). When sensoriumd is running
+    // it will write to the same outbox anyway, so this is opportunistic.
+    let cancel = CancellationToken::new();
+    let (redescribe, vlm_handle): (Option<RedescribeHandle>, Option<VlmHandle>) = match &cfg {
+        Some(c) if c.vlm.enabled => {
+            let spool = Spool::open(&c.spool.db_path)
+                .await
+                .with_context(|| format!("open spool {}", c.spool.db_path.display()))?;
+            let blobs = BlobStore::open(&c.spool.blob_root).await?;
+            // The viewer has no remote sinks to fan out to; the dispatcher's
+            // own emitted envelopes land in the fs-sink later by way of the
+            // sensoriumd uploader (if any). An empty sink list is harmless.
+            let sink_ids: Arc<Vec<String>> = Arc::new(Vec::new());
+            let registry = build_renderer_registry();
+            let host = hostname::get()
+                .ok()
+                .and_then(|s| s.into_string().ok())
+                .unwrap_or_else(|| "viewer".into());
+            let session_id = uuid::Uuid::new_v4().to_string();
+            match VlmDispatcher::builder()
+                .with_registry(registry)
+                .spawn(
+                    c.vlm.clone(),
+                    spool.clone(),
+                    blobs,
+                    sink_ids,
+                    host,
+                    session_id,
+                    None,
+                    cancel.clone(),
+                )
+                .await
+            {
+                Ok(h) => {
+                    let tx = h.redescribe_tx.clone();
+                    let store_for_resolve = store.clone();
+                    let f: RedescribeHandle = Arc::new(move |segment_id: String| {
+                        let tx = tx.clone();
+                        let store = store_for_resolve.clone();
+                        Box::pin(async move {
+                            let seg = store
+                                .get_segment(&segment_id)
+                                .await?
+                                .ok_or_else(|| {
+                                    anyhow::anyhow!("segment {segment_id} not found")
+                                })?;
+                            let start_ms = seg.start_ts;
+                            let end_ms = seg
+                                .end_ts
+                                .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+                            tx.send(UserRedescribeReq::Range { start_ms, end_ms })
+                                .await
+                                .map_err(|e| anyhow::anyhow!("send redescribe req: {e}"))?;
+                            Ok(())
+                        })
+                    });
+                    info!("vlm dispatcher started for sensorium-view");
+                    (Some(f), Some(h))
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "vlm dispatcher failed to start in viewer; continuing without it");
+                    (None, None)
+                }
+            }
+        }
+        _ => (None, None),
+    };
+
     let addr = SocketAddr::from(([127, 0, 0, 1], args.port));
     let listener = sensorium::viewer::bind(&root, addr).await?;
     let bound = listener.local_addr()?;
     info!(addr = %bound, root = %root.display(), db = %db_path.display(), "sensorium-view listening");
     println!("open http://{}/", bound);
-    // Standalone `sensorium-view` has no orchestrator hooks: no audit
-    // emitter (single-machine read-mostly tool), no VLM dispatcher
-    // (sensoriumd owns that). The defaults degrade gracefully on the
-    // server side, so the SPA can talk to either flavor uniformly.
     let cfg = sensorium::viewer::ViewerConfig {
         root,
         store,
         idle_gap_ms,
         afk,
         user_audit: None,
-        redescribe: None,
+        redescribe,
     };
-    sensorium::viewer::serve(listener, cfg).await
+    let serve_result = sensorium::viewer::serve(listener, cfg).await;
+    // Tear down dispatcher tasks on serve exit.
+    cancel.cancel();
+    if let Some(mut h) = vlm_handle {
+        for jh in h.join_handles.drain(..) {
+            let _ = jh.await;
+        }
+    }
+    serve_result
+}
+
+fn build_renderer_registry() -> RendererRegistry {
+    let r = RendererRegistry::new();
+    #[cfg(feature = "source-screenshot")]
+    let r = r.register("screenshot", sensorium::sources::screenshot::render_for_vlm);
+    #[cfg(feature = "source-active-window")]
+    let r = r.register(
+        "active_window",
+        sensorium::sources::active_window::render_for_vlm,
+    );
+    #[cfg(feature = "source-quickcapture")]
+    let r = r.register(
+        "quickcapture",
+        sensorium::sources::quickcapture::render_for_vlm,
+    );
+    r
 }
 
 struct Args {

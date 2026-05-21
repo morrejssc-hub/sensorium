@@ -4,11 +4,13 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
+use sensorium::afk::AfkState;
 use sensorium::config::{Config, EnvelopeConfig};
 use sensorium::core::envelope::Envelope;
 use sensorium::core::session::{self, SessionSentinel};
 use sensorium::core::source::{SourceIdentity, SpoolWriter};
 use sensorium::core::uploader::UploaderConfig;
+use sensorium::core::vlm::{RendererRegistry, VlmDispatcher, VlmHandle};
 use sensorium::{BlobStore, DynSink, Spool, Uploader};
 #[cfg(any(
     feature = "source-screenshot",
@@ -18,6 +20,7 @@ use sensorium::{BlobStore, DynSink, Spool, Uploader};
 use sensorium::core::source::Source;
 use serde_json::json;
 use tokio::signal;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
@@ -55,6 +58,63 @@ async fn main() -> Result<()> {
         info!(sink = %id, "sink enabled");
     }
 
+    let cancel = CancellationToken::new();
+
+    // Start afk monitor first so we have its state receiver to give to the
+    // VLM dispatcher. The monitor task itself is parked onto `handles`
+    // alongside the uploader and sources later.
+    let mut handles: Vec<JoinHandle<Result<()>>> = Vec::new();
+    let afk_state_rx: Option<watch::Receiver<AfkState>> = if cfg.afk.enabled {
+        let handle = sensorium::afk::AfkMonitor::spawn(
+            spool.clone(),
+            identity_host.clone(),
+            session_id.clone(),
+            cfg.afk.clone(),
+            cancel.clone(),
+        );
+        let rx = handle.state.clone();
+        handles.push(handle.join);
+        info!("afk monitor enabled");
+        Some(rx)
+    } else {
+        None
+    };
+
+    // Optional VLM dispatcher. When enabled it returns an `envelope_tx` that
+    // every SpoolWriter mirrors successful writes into; without it, writers
+    // get `None` and behave exactly as before.
+    let (event_tx, vlm_handle): (Option<mpsc::Sender<Envelope>>, Option<VlmHandle>) = if cfg
+        .vlm
+        .enabled
+    {
+        let registry = build_renderer_registry();
+        match VlmDispatcher::builder()
+            .with_registry(registry)
+            .spawn(
+                cfg.vlm.clone(),
+                spool.clone(),
+                blobs.clone(),
+                sink_ids.clone(),
+                identity_host.clone(),
+                session_id.clone(),
+                afk_state_rx.clone(),
+                cancel.clone(),
+            )
+            .await
+        {
+            Ok(h) => {
+                info!("vlm dispatcher enabled");
+                (Some(h.envelope_tx.clone()), Some(h))
+            }
+            Err(e) => {
+                warn!(error = %e, "vlm dispatcher failed to start; continuing without it");
+                (None, None)
+            }
+        }
+    } else {
+        (None, None)
+    };
+
     // Meta-envelope writer (session.start/end, crash backfill). Uses the same
     // spool + sink fan-out as real sources, but with a synthetic source id.
     let meta_writer = {
@@ -65,6 +125,7 @@ async fn main() -> Result<()> {
             session_id: session_id.clone(),
         };
         SpoolWriter::new(spool.clone(), identity, start_seq, sink_ids.clone())
+            .with_event_tx(event_tx.clone())
     };
 
     // Session sentinel: previous-process crash inference.
@@ -85,8 +146,6 @@ async fn main() -> Result<()> {
         warn!(error = %e, "failed to write session sentinel");
     }
 
-    let cancel = CancellationToken::new();
-
     // Start uploader (runs even with zero sinks; the GC tick is harmless)
     let uploader_cfg = UploaderConfig {
         batch: cfg.uploader.batch,
@@ -98,7 +157,16 @@ async fn main() -> Result<()> {
         gc_interval: Duration::from_secs(60),
     };
     let uploader = Uploader::new(spool.clone(), blobs.clone(), sinks, uploader_cfg);
-    let mut handles: Vec<JoinHandle<Result<()>>> = uploader.spawn(cancel.clone());
+    handles.extend(uploader.spawn(cancel.clone()));
+
+    // Push VLM dispatcher join handles onto the main shutdown set.
+    // `event_tx` (the channel clone the dispatcher reads from) is held by
+    // every SpoolWriter we just built, so the channel itself stays open
+    // even as we drop the handle's senders here. `redescribe_tx` is unused
+    // in the daemon — only the viewer needs that path.
+    if let Some(mut h) = vlm_handle {
+        handles.extend(h.join_handles.drain(..));
+    }
 
     // Start sources
     let source_handles = build_and_run_sources(
@@ -108,28 +176,11 @@ async fn main() -> Result<()> {
         &identity_host,
         &session_id,
         sink_ids.clone(),
+        event_tx.clone(),
         cancel.clone(),
     )
     .await?;
     handles.extend(source_handles);
-
-    // Start afk monitor (framework subsystem; not a Source — see docs/sources.md).
-    // The returned watch receiver is the live afk-state signal consumed by the
-    // VLM dispatcher (separate chunk). Until that lands we ignore it; binding
-    // to `_` would drop the receiver, which is harmless (the channel keeps
-    // running with zero subscribers), but a named-`_` binding documents intent.
-    if cfg.afk.enabled {
-        let handle = sensorium::afk::AfkMonitor::spawn(
-            spool.clone(),
-            identity_host.clone(),
-            session_id.clone(),
-            cfg.afk.clone(),
-            cancel.clone(),
-        );
-        let _afk_state_rx = handle.state;
-        handles.push(handle.join);
-        info!("afk monitor enabled");
-    }
 
     info!("sensoriumd up");
 
@@ -306,6 +357,7 @@ async fn build_and_run_sources(
     _host: &str,
     _session_id: &str,
     _sink_ids: Arc<Vec<String>>,
+    _event_tx: Option<mpsc::Sender<Envelope>>,
     _cancel: CancellationToken,
 ) -> Result<Vec<JoinHandle<Result<()>>>> {
     #[allow(unused_mut)]
@@ -322,6 +374,7 @@ async fn build_and_run_sources(
                 _host,
                 _session_id,
                 _sink_ids.clone(),
+                _event_tx.clone(),
                 _cancel.clone(),
                 &mut handles,
             )
@@ -342,6 +395,7 @@ async fn build_and_run_sources(
                 _host,
                 _session_id,
                 _sink_ids.clone(),
+                _event_tx.clone(),
                 _cancel.clone(),
                 &mut handles,
             )
@@ -362,6 +416,7 @@ async fn build_and_run_sources(
                 _host,
                 _session_id,
                 _sink_ids.clone(),
+                _event_tx.clone(),
                 _cancel.clone(),
                 &mut handles,
             )
@@ -383,6 +438,7 @@ async fn spawn_source(
     host: &str,
     session_id: &str,
     sink_ids: Arc<Vec<String>>,
+    event_tx: Option<mpsc::Sender<Envelope>>,
     cancel: CancellationToken,
     handles: &mut Vec<JoinHandle<Result<()>>>,
 ) -> Result<()> {
@@ -393,10 +449,30 @@ async fn spawn_source(
         host: host.to_string(),
         session_id: session_id.to_string(),
     };
-    let writer = SpoolWriter::new(spool.clone(), identity, start_seq, sink_ids);
+    let writer =
+        SpoolWriter::new(spool.clone(), identity, start_seq, sink_ids).with_event_tx(event_tx);
     info!(source = %id, start_seq, "starting source");
     handles.push(source.run(writer, cancel));
     Ok(())
+}
+
+/// Build the per-source renderer registry. Feature-gated so unused renderers
+/// don't link in. Add new sources here when they implement `render_for_vlm`.
+fn build_renderer_registry() -> RendererRegistry {
+    let r = RendererRegistry::new();
+    #[cfg(feature = "source-screenshot")]
+    let r = r.register("screenshot", sensorium::sources::screenshot::render_for_vlm);
+    #[cfg(feature = "source-active-window")]
+    let r = r.register(
+        "active_window",
+        sensorium::sources::active_window::render_for_vlm,
+    );
+    #[cfg(feature = "source-quickcapture")]
+    let r = r.register(
+        "quickcapture",
+        sensorium::sources::quickcapture::render_for_vlm,
+    );
+    r
 }
 
 async fn shutdown_signal() -> &'static str {
