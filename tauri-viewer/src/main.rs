@@ -263,9 +263,20 @@ fn main() -> Result<()> {
     let serve_store = store.clone();
     let idle_gap_ms = startup.idle_gap_ms;
     rt.spawn(async move {
-        if let Err(e) =
-            sensorium::viewer::serve(listener, serve_root, serve_store, idle_gap_ms).await
-        {
+        // The Tauri shell doesn't (yet) have access to the daemon's spool
+        // handle or sink list, so the viewer runs in "read-only-ish" mode:
+        // edits land in process.sqlite but no audit envelopes are emitted
+        // and the /api/afk endpoint reports empty. Both will get wired up
+        // when the Tauri shell starts talking to a sensoriumd it owns.
+        let cfg = sensorium::viewer::ViewerConfig {
+            root: serve_root,
+            store: serve_store,
+            idle_gap_ms,
+            afk: None,
+            user_audit: None,
+            redescribe: None,
+        };
+        if let Err(e) = sensorium::viewer::serve(listener, cfg).await {
             tracing::error!(error = %e, "viewer server exited");
         }
     });

@@ -81,6 +81,10 @@ async fn split(store: &Store, id: &str, at_ts: i64) -> Result<EditResult> {
         hint: old.hint.clone(),
         status: SegmentStatus::Active,
         created_at: now,
+        // user_description is metadata pinned to the original segment id; on
+        // split we don't auto-propagate (which half "owns" the note is the
+        // user's call — they can re-paste it onto either / both via PATCH).
+        user_description: None,
     };
     let right = SegmentRow {
         id: Uuid::now_v7().to_string(),
@@ -91,6 +95,7 @@ async fn split(store: &Store, id: &str, at_ts: i64) -> Result<EditResult> {
         hint: old.hint.clone(),
         status: SegmentStatus::Active,
         created_at: now,
+        user_description: None,
     };
     let suspend = vec![old.id.clone()];
     let inserted = vec![left.id.clone(), right.id.clone()];
@@ -124,6 +129,9 @@ async fn merge(store: &Store, ids: &[String]) -> Result<EditResult> {
     };
     let hint = segs.iter().find_map(|s| s.hint.clone());
     let now = Utc::now().timestamp_millis();
+    // Merge first non-empty description, mirroring the hint policy. Multi-
+    // valued merge (concat all) felt noisy; users can edit after the fact.
+    let user_description = segs.iter().find_map(|s| s.user_description.clone());
     let merged = SegmentRow {
         id: Uuid::now_v7().to_string(),
         start_ts,
@@ -133,6 +141,7 @@ async fn merge(store: &Store, ids: &[String]) -> Result<EditResult> {
         hint,
         status: SegmentStatus::Active,
         created_at: now,
+        user_description,
     };
     let suspend: Vec<String> = segs.iter().map(|s| s.id.clone()).collect();
     let inserted = vec![merged.id.clone()];
@@ -187,6 +196,10 @@ async fn move_boundary(
         hint: left.hint.clone(),
         status: SegmentStatus::Active,
         created_at: now,
+        // Keep each side's user_description with its own hint, mirroring the
+        // hint policy: new_left inherits the left side's note, new_right the
+        // right side's.
+        user_description: left.user_description.clone(),
     };
     let new_right = SegmentRow {
         id: Uuid::now_v7().to_string(),
@@ -197,6 +210,7 @@ async fn move_boundary(
         hint: right.hint.clone(),
         status: SegmentStatus::Active,
         created_at: now,
+        user_description: right.user_description.clone(),
     };
     let suspend = vec![left.id.clone(), right.id.clone()];
     let inserted = vec![new_left.id.clone(), new_right.id.clone()];
@@ -225,6 +239,9 @@ async fn relabel(store: &Store, id: &str, hint: Option<String>) -> Result<EditRe
         hint,
         status: SegmentStatus::Active,
         created_at: now,
+        // Relabel only touches `hint`; carry the user description forward so
+        // a user-pinned note isn't lost on a label tweak.
+        user_description: old.user_description.clone(),
     };
     let suspend = vec![old.id.clone()];
     let inserted = vec![new.id.clone()];
@@ -276,6 +293,7 @@ mod tests {
             hint: Some("orig".into()),
             status: SegmentStatus::Active,
             created_at: 0,
+            user_description: None,
         }
     }
 
