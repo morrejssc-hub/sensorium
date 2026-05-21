@@ -342,6 +342,75 @@ async function suspendSegment(id) {
   return jsonOrThrow(res);
 }
 
+// ── timeline view helpers ───────────────────────────────────────────────
+// These wrap a few extra read/write surfaces the SPA timeline view needs.
+// `fetchSegmentDetail` + `loadSegmentEnvelopes` + `fetchAfk` are read-only
+// and back the side panel / AFK band. `patchUserDescription` and
+// `redescribeSegment` are write-side helpers that the timeline view calls;
+// they POST/PATCH to endpoints that may not be wired yet — the helpers
+// surface the resulting HTTP error so the panel can show a friendly
+// message instead of silently dropping the click.
+
+/// Fetch an enriched segment view. Falls back to the basic SegmentRow if the
+/// server responds without the enrichment fields (the current build returns
+/// just SegmentRow; a follow-up will add `envelopes`, `representative_blob`,
+/// `ai_description`).
+async function fetchSegmentDetail(id) {
+  const res = await fetch(`/api/segments/${encodeURIComponent(id)}`, { headers: HTTP_ACCEPT_JSON });
+  const seg = await jsonOrThrow(res);
+  return {
+    ...seg,
+    ...segmentForUi(seg),
+    // Future-proof: if the server adds these fields they pass through.
+    ai_description: seg.ai_description ?? null,
+    user_description: seg.user_description ?? null,
+    envelopes: seg.envelopes ?? null,
+    representative_blob: seg.representative_blob ?? null,
+  };
+}
+
+/// Convenience: the envelopes for one segment. Mirrors `/api/envelopes`'s
+/// shape, but filtered server-side to the segment's [start_ts, end_ts]
+/// window so the SPA doesn't have to fetch the whole event log.
+async function loadSegmentEnvelopes(id) {
+  const res = await fetch(`/api/segments/${encodeURIComponent(id)}/envelopes`, { headers: HTTP_ACCEPT_JSON });
+  return jsonOrThrow(res);
+}
+
+/// AFK intervals between `[fromSec, toSec]` (seconds). Returns rows with
+/// ms-resolution `start_ms` / `end_ms` fields so the timeline can do its
+/// own ms→pixel math without a second conversion.
+async function fetchAfk(fromSec, toSec) {
+  const qs = new URLSearchParams();
+  if (fromSec != null) qs.set("from", String(tsToMs(fromSec)));
+  if (toSec   != null) qs.set("to",   String(tsToMs(toSec)));
+  const res = await fetch(`/api/afk?${qs.toString()}`, { headers: HTTP_ACCEPT_JSON });
+  return jsonOrThrow(res);
+}
+
+/// Write the segment's `user_description` field. Promotes auto → user on
+/// the backend. The route isn't in the current build — when called against
+/// a missing route the helper throws `404`; the side panel catches and
+/// shows a friendly message.
+async function patchUserDescription(id, text) {
+  const res = await fetch(`/api/segments/${encodeURIComponent(id)}`, {
+    method: "PATCH", headers: HTTP_JSON,
+    body: JSON.stringify({ user_description: text }),
+  });
+  return jsonOrThrow(res);
+}
+
+/// Queue a VLM re-describe for the segment. Returns `{ status }` where
+/// status is `"queued"` or `"vlm_disabled"`. As with `patchUserDescription`,
+/// the endpoint isn't wired in the current build; the helper surfaces a
+/// 404 so the panel can show "(not implemented)".
+async function redescribeSegment(id) {
+  const res = await fetch(`/api/segments/${encodeURIComponent(id)}/redescribe`, {
+    method: "POST", headers: HTTP_ACCEPT_JSON,
+  });
+  return jsonOrThrow(res);
+}
+
 async function loadReports({ includeStale = false } = {}) {
   const qs = new URLSearchParams();
   if (includeStale) qs.set("include_stale", "true");
@@ -372,4 +441,7 @@ Object.assign(window, {
   loadSegments, runSegmenter,
   splitSegment, mergeSegments, moveSegmentBoundary, relabelSegment, suspendSegment,
   loadReports, getReport, createReport,
+  // timeline view helpers
+  fetchSegmentDetail, loadSegmentEnvelopes, fetchAfk,
+  patchUserDescription, redescribeSegment,
 });

@@ -165,6 +165,9 @@ pub fn router(cfg: ViewerConfig) -> Router {
         .route("/", get(index))
         // raw capture surface
         .route("/api/envelopes", get(list_envelopes))
+        // afk intervals — driven from the spool by the afk monitor; the SPA
+        // timeline uses these to draw the "user was away" band.
+        .route("/api/afk", get(list_afk))
         // segments
         .route("/api/segments", get(list_segments))
         .route("/api/segments/run", post(run_segmenter))
@@ -174,12 +177,11 @@ pub fn router(cfg: ViewerConfig) -> Router {
             "/api/segments/:id",
             get(get_segment).patch(patch_segment),
         )
+        .route("/api/segments/:id/envelopes", get(get_segment_envelopes))
         .route("/api/segments/:id/split", post(split_segment))
         .route("/api/segments/:id/relabel", post(relabel_segment))
         .route("/api/segments/:id/suspend", post(suspend_segment))
         .route("/api/segments/:id/redescribe", post(redescribe_segment))
-        // afk read view (timeseries, not envelope stream)
-        .route("/api/afk", get(list_afk))
         // reports
         .route("/api/reports", get(list_reports).post(create_report))
         .route("/api/reports/:id", get(get_report))
@@ -191,6 +193,7 @@ pub fn router(cfg: ViewerConfig) -> Router {
         .route("/data.jsx",         get(|| async { jsx(include_str!("data.jsx")) }))
         .route("/thumb.jsx",        get(|| async { jsx(include_str!("thumb.jsx")) }))
         .route("/timeline.jsx",     get(|| async { jsx(include_str!("timeline.jsx")) }))
+        .route("/timeline-view.jsx",get(|| async { jsx(include_str!("timeline-view.jsx")) }))
         .route("/segments.jsx",     get(|| async { jsx(include_str!("segments.jsx")) }))
         .route("/reports.jsx",      get(|| async { jsx(include_str!("reports.jsx")) }))
         .route("/builder.jsx",      get(|| async { jsx(include_str!("builder.jsx")) }))
@@ -288,6 +291,59 @@ fn summarize(e: Envelope) -> EnvelopeSummary {
         payload: e.payload,
         blobs,
     }
+}
+
+// ── afk ───────────────────────────────────────────────────────────────────
+
+/// Inclusive-millis window query. Both bounds optional so the SPA can ask
+/// for "everything", though in practice the timeline always supplies them.
+#[derive(Deserialize)]
+struct ListAfkQuery {
+    from: Option<i64>,
+    to: Option<i64>,
+}
+
+/// JSON-friendly mirror of [`crate::core::spool::AfkIntervalRow`].
+///
+/// `AfkIntervalRow` does not derive `Serialize` (it's an internal spool
+/// type), so we project into this lean shape at the HTTP boundary. The
+/// fields stay in millis to match the rest of the segment API.
+#[derive(Serialize)]
+struct AfkIntervalDto {
+    host: String,
+    session_id: String,
+    state: String,
+    start_ms: i64,
+    end_ms: i64,
+}
+
+async fn list_afk(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<ListAfkQuery>,
+) -> Result<Json<Vec<AfkIntervalDto>>, (StatusCode, String)> {
+    // No spool means the viewer was started from a legacy
+    // `sensorium-view <root>` invocation without a config — there is no
+    // afk_interval table to query. Return an empty list rather than 500.
+    let Some((spool, _)) = &state.afk else {
+        return Ok(Json(Vec::new()));
+    };
+    let from = q.from.unwrap_or(i64::MIN);
+    let to = q.to.unwrap_or(i64::MAX);
+    let rows = spool
+        .afk_intervals_in_range(from, to)
+        .await
+        .map_err(server_err)?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| AfkIntervalDto {
+                host: r.host,
+                session_id: r.session_id,
+                state: r.state,
+                start_ms: r.start_ms,
+                end_ms: r.end_ms,
+            })
+            .collect(),
+    ))
 }
 
 // ── segments ──────────────────────────────────────────────────────────────
@@ -492,6 +548,37 @@ async fn patch_segment(
         .map_err(server_err)?
         .ok_or((StatusCode::NOT_FOUND, format!("segment {id} not found")))?;
     Ok(Json(row))
+}
+
+/// Return every envelope whose `occurred_at` falls inside the segment's
+/// `[start_ts, end_ts]` window, as `EnvelopeSummary`s (same shape the SPA
+/// already consumes from `/api/envelopes`). An open-ended segment
+/// (`end_ts = None`) is treated as "right edge = now".
+///
+/// The endpoint exists so the timeline side panel can list a segment's
+/// envelopes without re-walking the entire fs-sink in the browser. It's a
+/// read-only convenience over [`FsReader::read_since`].
+async fn get_segment_envelopes(
+    State(state): State<Arc<AppState>>,
+    AxPath(id): AxPath<String>,
+) -> Result<Json<Vec<EnvelopeSummary>>, (StatusCode, String)> {
+    let seg = match state.store.get_segment(&id).await.map_err(server_err)? {
+        Some(s) => s,
+        None => return Err((StatusCode::NOT_FOUND, format!("segment {id} not found"))),
+    };
+    let reader = FsReader::new(state.root.clone());
+    let envs = reader.read_since(None).await.map_err(server_err)?;
+    let start = seg.start_ts;
+    let end = seg.end_ts.unwrap_or(i64::MAX);
+    let items: Vec<EnvelopeSummary> = envs
+        .into_iter()
+        .filter(|e| {
+            let ms = e.occurred_at.timestamp_millis();
+            ms >= start && ms <= end
+        })
+        .map(summarize)
+        .collect();
+    Ok(Json(items))
 }
 
 #[derive(Serialize)]
@@ -723,56 +810,6 @@ async fn redescribe_segment(
             }),
         )),
     }
-}
-
-// ── afk read view ──────────────────────────────────────────────────────────
-
-#[derive(Deserialize)]
-struct AfkQuery {
-    /// Unix millis lower bound (inclusive against end_ms). Defaults to
-    /// `i64::MIN` which the spool query understands as "unbounded".
-    from: Option<i64>,
-    /// Unix millis upper bound (exclusive against start_ms). Defaults to
-    /// `i64::MAX` — same convention.
-    to: Option<i64>,
-}
-
-#[derive(Serialize)]
-struct AfkIntervalDto {
-    host: String,
-    session_id: String,
-    state: String,
-    start_ms: i64,
-    end_ms: i64,
-}
-
-async fn list_afk(
-    State(state): State<Arc<AppState>>,
-    Query(q): Query<AfkQuery>,
-) -> Result<Json<Vec<AfkIntervalDto>>, (StatusCode, String)> {
-    let Some((spool, _hard_cut)) = state.afk.clone() else {
-        // Legacy `sensorium-view <root>` invocation: no spool wired up so
-        // there are no intervals to report. Return empty rather than 404
-        // to keep the SPA's fetch logic uniform.
-        return Ok(Json(Vec::new()));
-    };
-    let from = q.from.unwrap_or(i64::MIN);
-    let to = q.to.unwrap_or(i64::MAX);
-    let rows = spool
-        .afk_intervals_in_range(from, to)
-        .await
-        .map_err(server_err)?;
-    let dto: Vec<AfkIntervalDto> = rows
-        .into_iter()
-        .map(|r| AfkIntervalDto {
-            host: r.host,
-            session_id: r.session_id,
-            state: r.state,
-            start_ms: r.start_ms,
-            end_ms: r.end_ms,
-        })
-        .collect();
-    Ok(Json(dto))
 }
 
 #[derive(Serialize)]
@@ -1090,5 +1127,111 @@ mod tests {
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert!(v.is_array());
         assert_eq!(v.as_array().unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn list_afk_with_spool_filters_by_range() {
+        // Bring up the router with a real spool so /api/afk has rows to return.
+        let dir = tempfile::tempdir().unwrap();
+        tokio::fs::create_dir_all(dir.path().join("envelopes")).await.unwrap();
+        let store = Store::open(dir.path().join("p.sqlite")).await.unwrap();
+        let spool = Spool::open(dir.path().join("spool.sqlite")).await.unwrap();
+        // Seed two intervals: one [200,300] overlapping [100,500], plus
+        // [1000,1500] which sits entirely after the queried range.
+        spool.afk_open_interval("host", "sess", "afk", 200).await.unwrap();
+        spool.afk_heartbeat("host", "sess", 200, 300).await.unwrap();
+        spool.afk_open_interval("host", "sess", "active", 1000).await.unwrap();
+        spool.afk_heartbeat("host", "sess", 1000, 1500).await.unwrap();
+
+        let cfg = ViewerConfig {
+            root: dir.path().to_path_buf(),
+            store,
+            idle_gap_ms: 60_000,
+            afk: Some((spool, 60_000)),
+            user_audit: None,
+            redescribe: None,
+        };
+        let app = router(cfg);
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/afk?from=100&to=500")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let arr = v.as_array().unwrap();
+        assert_eq!(arr.len(), 1, "only the [200,300] interval falls in [100,500]");
+        assert_eq!(arr[0]["state"], "afk");
+        assert_eq!(arr[0]["start_ms"], 200);
+        assert_eq!(arr[0]["end_ms"], 300);
+    }
+
+    #[tokio::test]
+    async fn segment_envelopes_filters_to_window() {
+        let (router, store, dir) = fresh_router().await;
+
+        // Write three envelopes in the fs-sink layout (one JSON file per
+        // envelope under `<root>/envelopes/<id>.json`). Only ts=250 falls
+        // inside the segment window [200, 500).
+        let env_dir = dir.path().join("envelopes");
+        let mk = |id: &str, ts_ms: i64| Envelope {
+            event_id: uuid::Uuid::parse_str(id).unwrap(),
+            occurred_at: chrono::TimeZone::timestamp_millis_opt(&Utc, ts_ms).single().unwrap(),
+            source: "screenshot".into(),
+            kind: "screenshot.captured".into(),
+            schema_version: 1,
+            seq: ts_ms as u64,
+            host: "h".into(),
+            session_id: "s".into(),
+            payload: serde_json::json!({}),
+            blob_refs: vec![],
+        };
+        for (id, ts) in [
+            ("00000000-0000-0000-0000-000000000001", 100i64),
+            ("00000000-0000-0000-0000-000000000002", 250i64),
+            ("00000000-0000-0000-0000-000000000003", 900i64),
+        ] {
+            let env = mk(id, ts);
+            tokio::fs::write(env_dir.join(format!("{id}.json")), serde_json::to_string(&env).unwrap())
+                .await
+                .unwrap();
+        }
+        store
+            .insert_segment(&SegmentRow {
+                id: "seg-abc".into(),
+                start_ts: 200,
+                end_ts: Some(500),
+                origin: SegmentOrigin::Auto,
+                replaces: vec![],
+                hint: None,
+                status: SegmentStatus::Active,
+                created_at: 0,
+                user_description: None,
+            })
+            .await
+            .unwrap();
+
+        let resp = router
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/segments/seg-abc/envelopes")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let arr = v.as_array().unwrap();
+        assert_eq!(arr.len(), 1, "only ts=250 lies inside [200,500)");
+        assert_eq!(arr[0]["event_id"], "00000000-0000-0000-0000-000000000002");
     }
 }
