@@ -29,11 +29,17 @@ This crate is **Local only**. The "backend" (embedding, segmentation, VLM labeli
 
 | Stays local                          | Goes to backend                  |
 | ------------------------------------ | -------------------------------- |
-| Screen / window / browser capture    | Embedding, VLM, STT              |
-| Frame dedup (dhash)                  | Segment boundary detection       |
-| OCR (future, optional)               | Labeling, summaries              |
-| Privacy filter                       | Vector search, SQL aggregation   |
-| Spool, retry                         | Few-shot store                   |
+| Screen / window / browser capture    | Embedding, STT                   |
+| Frame dedup (dhash)                  | Vector search, SQL aggregation   |
+| OCR (future, optional)               | Labeling, long-range summaries   |
+| Privacy filter                       | Few-shot store                   |
+| Spool, retry                         |                                  |
+| **Segmenter (粗处理)**               |                                  |
+| **VLM 描述（本地推理 only）**        |                                  |
+
+VLM 从"上云"挪到"留本地"是硬约束：截图隐私不出本机。本地模型现以
+Qwen3-VL 系（llama.cpp / vllm / ollama 都吃 OpenAI-compatible 协议）为
+目标，详见 [`vlm.md`](vlm.md)。
 
 ### Two channels (this crate only owns Ingest)
 
@@ -292,53 +298,95 @@ Each step should compile and run.
 
 ---
 
-## 粗处理层 (Segmenter v0)
+## 粗处理层 (Segmenter + VLM)
 
-`src/process/` adds an editable derived-state layer between the raw fs-sink
-and any future report/agent pipeline. Aligns with the "cheap proposer +
-expensive verifier" stance in `paradigm-notes.md`: this layer is the cheap
-proposer.
+采集 / 粗处理 / 描述 一段大局图：
 
 ```
-fs-sink envelopes  ──▶  Segmenter (rules v1)  ──▶  segment table
-                                                        │
-                              ┌─────────────────────────┴───────┐
-                              ▼                                 ▼
-                  sensorium-segment CLI               (future) viewer / agent
-                              ▲
-                              │ unified edit (split/merge/move/relabel/suspend)
-                              │ = suspend old rows + insert origin='user'
+sensoriumd
+├── Source(s)  ──Envelope──┐         (feature-gated；emit 离散事件)
+│                          │
+├── framework 子系统:      │
+│   ┌─ afk monitor ────────┼──▶ 写 afk_interval (状态区间)
+│   │   (poll idle_ms / debounce / heartbeat)
+│   │       │
+│   │       └── 状态广播 channel
+│   │                  │
+│   └─ VLM dispatcher ─┼──┐
+│       (tail event 流, 调各 source 的 render_for_vlm)
+│       (afk 状态广播 → 短路 / 窗口决策)
+│       (跨 source 窗口 → 本地 VLM)
+│       emit vlm.window.described ──┐
+│                                    │
+└── outbox writer ◀──────────────────┘
+              │
+              ▼
+        spool.sqlite
+        ├── outbox          (所有 envelope：原始 + VLM 输出 + user 编辑)
+        ├── afk_interval    (timeseries 表，afk monitor 写)
+        └── vlm_cursor      (dispatcher 位点)
+              │
+              ▼
+        [Segmenter (process.sqlite)]
+              读 outbox + afk_interval + vlm.window.described
+              ─→ segment 表（含 ai_description / user_description）
+                                      │
+                ┌─────────────────────┴─────────┐
+                ▼                               ▼
+        sensorium-segment CLI            viewer (timeline)
+                ▲                               ▲
+                │ 编辑统一路径：旧行 suspended + 新行 origin='user',
+                │ 同事务回流一条 source='user' envelope 到 outbox
 ```
 
-Boundaries:
+详细规则（source 责任 / VLM 接口 / afk 编码）见 [`sources.md`](sources.md)
+和 [`vlm.md`](vlm.md)。本文只声明架构层面的不变量：
 
-- **采集侧只产 raw 信号 + 噪声过滤**：`active_window` does dwell-time debounce
-  (`min_hold_ms`) and self-exclude (`exclude_self` / `exclude_exes`) at the
-  source — those reshape the raw stream and don't carry segmentation
-  semantics. Everything else (idle gap, session cuts, focus → segment
-  hint) lives in `src/process/rules.rs` and is `SegmentationRules`-shaped
-  so the v1 ruleset can be swapped without rewriting the segmenter.
-- **`meta.session.start/end`** envelopes ride the spool like any other,
-  written by `sensoriumd` lifecycle. Sentinel file
-  (`<spool dir>/last_session.json`) drives `crash_inferred` backfill at
-  next startup.
-- **Editable**: every edit (split / merge / move-boundary / relabel /
-  suspend) marks the old rows `status='suspended'` and inserts new rows
-  with `origin='user', replaces=[...]` inside one transaction. Reports
-  that referenced any suspended segment are flipped to `stale=1` in the
-  same transaction.
-- **Storage isolation**: `process.sqlite` is separate from `spool.sqlite`.
-  Spool is in-flight events; process is derived state. Different
-  lifecycles, different schemas; sharing one DB would just couple things
-  that have no reason to be coupled.
+- **三类东西，分开建模**：
+  - *Source* —— 离散事件生产者，emit envelope
+  - *framework 子系统* —— 连续 / ambient 信号或跨 source 工作的常驻服
+    务（v1 有两个：afk monitor、VLM dispatcher）
+  - *Sink* —— 把 envelope 送往外部
+- **Source 完全无感**：source 不知道 segmenter / VLM / sink / afk 存在；
+  只 emit envelope + 被动暴露 `render_for_vlm`。
+- **VLM dispatcher / afk monitor 都是 sensoriumd 进程内组件，不是独立进
+  程**。spool outbox 仍是 single-writer（envelope 都走 sensoriumd 的写入
+  口）。
+- **VLM 跨 source 批量、被动消费**：窗口边界由 dispatcher 自己用密度
+  曲线决定，**独立于段** —— 用户改段不会让 VLM 重跑。
+- **Segmenter 跟 VLM 解耦**：segmenter 按"VLM 窗口与段时间相交"做
+  description aggregate；窗口与段不对齐是预期行为，不是要修的 bug。
+- **采集侧只产 raw 信号 + 噪声过滤**：dwell-time debounce、dhash、状态
+  去抖之类的属于 source 内部的"reshape raw"，没有分段语义。分段语义全
+  部在 `src/process/rules.rs`，可整体替换。
+- **`meta.session.start/end`** envelopes 走 spool；sentinel 文件
+  (`<spool dir>/last_session.json`) 驱动 `crash_inferred` 补写。
+- **Editable**：每次编辑（split / merge / move-boundary / relabel /
+  suspend）= 旧行 `status='suspended'` + 新行 `origin='user', replaces=[...]`，
+  一个事务里完成；引用了 suspended 段的 report 同事务置 `stale=1`。**用
+  户编辑也以 envelope 形式回流 outbox**（`source = "user"`），跟机器观
+  测同通道；天然形成反馈样本（机器描述 vs 用户改写差异）。
+- **存储边界**：
+  - `spool.sqlite` —— in-flight 事件 + 连续信号（afk_interval）+ VLM
+    dispatcher 位点（vlm_cursor）。同一份 envelope 来源。
+  - `process.sqlite` —— 派生状态（segment / report / ingest_cursor）。
+    生命周期跟 spool 不同，分库。
+  - 不混库的原则：**事件源 vs 派生状态**分开；timeseries 跟 outbox 在
+    同库是因为都属于"采集到的事实"。
 
 ### Schema (process.sqlite)
 
 ```sql
-segment(id, start_ts, end_ts, origin, replaces_json, hint, status, created_at)
+segment(id, start_ts, end_ts, origin, replaces_json, hint, status,
+        ai_description, user_description, created_at)
 report(id, created_at, range_start, range_end, segment_ids_json, body_md, stale)
 ingest_cursor(id, last_event_id, last_occurred_at)   -- single row, id=1
 ```
+
+- `ai_description`：由 segmenter 聚合相交的 `vlm.window.described` envelope
+  得到，机器生成
+- `user_description`：用户在 viewer 上手动写 / 改的描述，独立于 AI 那一份
+  共存（不覆盖）—— 形成可对比的反馈对
 
 Open-ended segments (`end_ts IS NULL`) are allowed — represent "still in
 progress" at the time of the last segmenter run.
@@ -359,9 +407,9 @@ sensorium-segment suspend <id>
 sensorium-segment report list|show <id>|stale
 ```
 
-Report *generation* (the LLM / agent side) is explicitly out of scope for
-v0 — the CLI only reads the `report` table; the writers will be the
-Describer / Reporter that come next.
+Report *generation* 在 v1 优先级**降级**：如果分段和段级描述
+（`ai_description` / `user_description`）做得好，报告本质上是模板渲染，
+不必再造一个 agent loop。报告生成器具体形态等分段反馈通路跑稳后再定。
 
 ### v0 limitations (knowingly accepted)
 
@@ -372,15 +420,18 @@ Describer / Reporter that come next.
 
 ## Explicitly out of scope (v1)
 
-- OCR (leave a `PrivacyFilter` / preprocessor hook in the screenshot source for later).
+- OCR 的"作为 source 的可选预处理"是公共库（`core::ocr`），不是 pipeline
+  stage；v1 留空壳，按需接 tesseract / paddle。
 - STT / mic.
-- Browser / prompt sources — interface supports them; impls come later. (Active-window focus and hotkey-driven quickcapture are now in-tree.)
+- Browser / editor 插件 source — 跟现有 source 完全平行的新 feature，时
+  机到了再加，不影响数据模型。
 - Local query API beyond the read-only fs-sink viewer.
 - The backend itself (separate repo).
 - Cross-machine blob strategies beyond S3.
-- Describer / Reporter (LLM-powered "what was I doing", agent-driven
-  reports). They consume the 粗处理 layer; lives in a future
-  `pipeline-llm` feature gate or a separate repo.
+- **顶层 Describer 概念已取消**（机械式描述工作内含在 source 内部 + 跨
+  source 部分由 VLM dispatcher 接手）。
+- **Reporter / 报告生成 agent** —— 推后；分段反馈做扎实后再做，多半也
+  不是 agent loop 形态，而是模板渲染。
 
 ---
 
