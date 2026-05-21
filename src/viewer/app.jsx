@@ -13,16 +13,24 @@
 const { useState: useStateA, useEffect: useEffectA, useMemo: useMemoA, useRef: useRefA, useCallback: useCallbackA } = React;
 
 // ── tab routing ───────────────────────────────────────────────────────────
+// The "timeline" tab is the SPA's main editing surface (segments + bands).
+// `builder` lives in parallel and is only reachable from the reports view
+// once a range has been brushed — see `builderActive` on the TopBar.
 const TABS = [
-  { id: "capture", label: "capture" },
-  { id: "reports", label: "reports" },
+  { id: "timeline", label: "timeline" },
+  { id: "capture",  label: "capture" },
+  { id: "reports",  label: "reports" },
 ];
 
 function readHashTab() {
   const h = (window.location.hash || "").replace(/^#\/?/, "");
-  if (h.startsWith("builder")) return "builder";
-  if (h.startsWith("reports")) return "reports";
-  return "capture";
+  if (h.startsWith("builder"))  return "builder";
+  if (h.startsWith("reports"))  return "reports";
+  if (h.startsWith("capture"))  return "capture";
+  if (h.startsWith("timeline")) return "timeline";
+  // First-time visit defaults to the timeline view — it's the canonical
+  // "what happened" surface and matches docs/ui-sketch.html's framing.
+  return "timeline";
 }
 
 // ── Top bar ──────────────────────────────────────────────────────────────────
@@ -475,6 +483,7 @@ const App = () => {
     <div style={{ height: "100%", display: "flex", flexDirection: "column" }}>
       <TopBar tab={tab} setTab={setTab} builderActive={!!builderRange} />
 
+      {tab === "timeline" && <TimelineView />}
       {tab === "capture" && <CaptureView />}
       {tab === "reports" && <ReportsView onOpenBuilder={openBuilder} />}
       {tab === "builder" && (
