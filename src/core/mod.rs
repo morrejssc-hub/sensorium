@@ -10,4 +10,7 @@ pub mod uploader;
 pub mod vlm;
 
 pub use ocr::{NoOpOcr, Ocr};
-pub use vlm::VlmRender;
+pub use vlm::{
+    ClosedWindow, Priority, RendererFn, RendererRegistry, UserRedescribeReq, VlmDispatcher,
+    VlmHandle, VlmRender,
+};
