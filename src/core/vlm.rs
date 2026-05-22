@@ -290,23 +290,14 @@ impl VlmDispatcherBuilder {
 
         // Spawn user-priority intake. Uses spool for envelope lookup, then
         // builds a ClosedWindow with `Priority::User`.
-        let user_handle = spawn_user_intake(
-            shared.clone(),
-            redescribe_rx,
-            cancel.clone(),
-        );
+        let user_handle = spawn_user_intake(shared.clone(), redescribe_rx, cancel.clone());
 
         // Spawn workers.
         let worker_count = cfg.worker_count.max(1);
         let http_client = build_http_client(&cfg)?;
         let mut worker_handles = Vec::with_capacity(worker_count as usize);
         for i in 0..worker_count {
-            let h = spawn_worker(
-                i,
-                shared.clone(),
-                http_client.clone(),
-                cancel.clone(),
-            );
+            let h = spawn_worker(i, shared.clone(), http_client.clone(), cancel.clone());
             worker_handles.push(h);
         }
 
@@ -696,7 +687,7 @@ fn spawn_worker(
                 }
             };
 
-            if let Err(e) = process_window(&shared, &http, window).await {
+            if let Err(e) = process_window(&shared, &http, window, &cancel).await {
                 warn!(worker = idx, error = %e, "vlm worker: process_window failed");
             }
         }
@@ -707,6 +698,7 @@ async fn process_window(
     shared: &DispatcherShared,
     http: &reqwest::Client,
     window: ClosedWindow,
+    cancel: &CancellationToken,
 ) -> Result<()> {
     if window.events.is_empty() {
         return Ok(());
@@ -733,7 +725,10 @@ async fn process_window(
         .await
         .unwrap_or_default();
     if !afk_rows.is_empty() && afk_rows.iter().all(|r| r.state == "afk") {
-        info!(start_ms, end_ms, "vlm: skipping window entirely covered by afk");
+        info!(
+            start_ms,
+            end_ms, "vlm: skipping window entirely covered by afk"
+        );
         // Cursor still advances; otherwise the window would re-enter at
         // restart and we'd loop on the same skip decision.
         advance_cursor(&shared.spool, &window.events).await;
@@ -745,7 +740,8 @@ async fn process_window(
     let image_data_urls = collect_image_data_urls(&shared.blobs, &window.events).await;
 
     // Call model with retry.
-    let parsed = match call_model_with_retry(shared, http, &prompt, &image_data_urls).await {
+    let parsed = match call_model_with_retry(shared, http, &prompt, &image_data_urls, cancel).await
+    {
         Ok(p) => p,
         Err(e) => {
             warn!(error = %e, "vlm: window abandoned after retries");
@@ -897,15 +893,23 @@ async fn call_model_with_retry(
     http: &reqwest::Client,
     prompt: &str,
     images: &[String],
+    cancel: &CancellationToken,
 ) -> Result<ParsedResponse> {
     let mut attempt: u32 = 0;
     let retry = &shared.cfg.retry;
     loop {
         attempt += 1;
+        if cancel.is_cancelled() {
+            return Err(anyhow!("cancelled"));
+        }
         if shared.disabled.load(Ordering::Relaxed) {
             return Err(anyhow!("dispatcher disabled"));
         }
-        match call_model_once(shared, http, prompt, images).await {
+        let model_result = tokio::select! {
+            _ = cancel.cancelled() => return Err(anyhow!("cancelled")),
+            result = call_model_once(shared, http, prompt, images) => result,
+        };
+        match model_result {
             Ok(p) => return Ok(p),
             Err(e) => {
                 if attempt >= retry.max_attempts.max(1) {
@@ -926,7 +930,10 @@ async fn call_model_with_retry(
                     error = %e,
                     "vlm: model call failed; retrying"
                 );
-                tokio::time::sleep(backoff).await;
+                tokio::select! {
+                    _ = cancel.cancelled() => return Err(anyhow!("cancelled")),
+                    _ = tokio::time::sleep(backoff) => {}
+                }
             }
         }
     }
@@ -962,7 +969,10 @@ async fn call_model_once(
         "max_tokens": shared.cfg.max_tokens,
     });
 
-    let url = format!("{}/chat/completions", shared.cfg.endpoint.trim_end_matches('/'));
+    let url = format!(
+        "{}/chat/completions",
+        shared.cfg.endpoint.trim_end_matches('/')
+    );
     let mut req = http.post(&url).json(&body);
     if !shared.cfg.api_key.is_empty() {
         req = req.bearer_auth(&shared.cfg.api_key);
@@ -1036,10 +1046,7 @@ mod tests {
             source: source.into(),
             kind: kind.into(),
             schema_version: 1,
-            occurred_at: Utc
-                .timestamp_millis_opt(ms)
-                .single()
-                .expect("ts"),
+            occurred_at: Utc.timestamp_millis_opt(ms).single().expect("ts"),
             seq: 1,
             host: "h".into(),
             session_id: "s".into(),
@@ -1249,10 +1256,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let spool = Spool::open(dir.path().join("spool.sqlite")).await.unwrap();
         // Seed an afk row covering [100, 200).
-        spool
-            .afk_open_interval("h", "s", "afk", 100)
-            .await
-            .unwrap();
+        spool.afk_open_interval("h", "s", "afk", 100).await.unwrap();
         spool.afk_heartbeat("h", "s", 100, 200).await.unwrap();
 
         let blobs = crate::core::blob::BlobStore::open(dir.path().join("blobs"))
@@ -1292,7 +1296,9 @@ mod tests {
         // No HTTP client is touched because the afk skip happens before any
         // model call.
         let http = reqwest::Client::new();
-        process_window(&shared, &http, window).await.unwrap();
+        process_window(&shared, &http, window, &CancellationToken::new())
+            .await
+            .unwrap();
 
         let cur = spool.vlm_cursor_get(CURSOR_NAME).await.unwrap().unwrap();
         assert_eq!(cur.0, want_last);
@@ -1302,7 +1308,7 @@ mod tests {
 
     #[tokio::test]
     async fn worker_emits_envelope_against_mock_endpoint() {
-        use axum::{Router, routing::post, Json};
+        use axum::{Json, Router, routing::post};
         use std::net::SocketAddr;
 
         // Mock /v1/chat/completions: always returns a fixed description.
@@ -1369,7 +1375,9 @@ mod tests {
             .timeout(Duration::from_millis(5_000))
             .build()
             .unwrap();
-        process_window(&shared, &http, window).await.unwrap();
+        process_window(&shared, &http, window, &CancellationToken::new())
+            .await
+            .unwrap();
 
         // Pull the emitted envelope from the spool and check fields.
         let all = spool.outbox_after(None).await.unwrap();
@@ -1405,9 +1413,7 @@ mod tests {
         use std::net::SocketAddr;
         let app = Router::new().route(
             "/v1/chat/completions",
-            post(|| async {
-                (StatusCode::INTERNAL_SERVER_ERROR, "nope".to_string())
-            }),
+            post(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "nope".to_string()) }),
         );
         let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
             .await
@@ -1467,9 +1473,94 @@ mod tests {
             .timeout(Duration::from_millis(500))
             .build()
             .unwrap();
-        let _ = process_window(&shared, &http, window).await;
+        let _ = process_window(&shared, &http, window, &CancellationToken::new()).await;
         assert!(shared.disabled.load(Ordering::Relaxed));
 
+        server_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn cancellation_aborts_in_flight_model_call_without_disabling_dispatcher() {
+        use axum::{Router, routing::post};
+        use std::net::SocketAddr;
+        use tokio::time::Instant;
+
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(|| async {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                "late"
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let spool = Spool::open(dir.path().join("spool.sqlite")).await.unwrap();
+        let blobs = crate::core::blob::BlobStore::open(dir.path().join("blobs"))
+            .await
+            .unwrap();
+        let sink_ids: Arc<Vec<String>> = Arc::new(vec![]);
+
+        let cfg = VlmConfig {
+            endpoint: format!("http://{addr}/v1"),
+            api_key: String::new(),
+            request_timeout_ms: 10_000,
+            retry: VlmRetryConfig {
+                max_attempts: 3,
+                initial_backoff_ms: 10_000,
+                backoff_factor: 1.0,
+                backoff_cap_ms: 10_000,
+            },
+            ..VlmConfig::default()
+        };
+        let writer = SpoolWriter::new(
+            spool.clone(),
+            SourceIdentity {
+                source: "vlm".into(),
+                host: "h".into(),
+                session_id: "s".into(),
+            },
+            0,
+            sink_ids,
+        );
+        let shared = DispatcherShared {
+            cfg,
+            spool,
+            blobs,
+            writer,
+            queue: Arc::new(Mutex::new(PriorityQueue::default())),
+            notify: Arc::new(Notify::new()),
+            disabled: Arc::new(AtomicBool::new(false)),
+            current_afk: Arc::new(AtomicI64::new(0)),
+        };
+
+        let cancel = CancellationToken::new();
+        let cancel_task = {
+            let cancel = cancel.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                cancel.cancel();
+            })
+        };
+
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_millis(10_000))
+            .build()
+            .unwrap();
+        let started = Instant::now();
+        let result = call_model_with_retry(&shared, &http, "prompt", &[], &cancel).await;
+
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(!shared.disabled.load(Ordering::Relaxed));
+
+        cancel_task.await.unwrap();
         server_handle.abort();
     }
 
